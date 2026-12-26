@@ -1,4 +1,4 @@
--- ARVANE.client.luau • LocalScript di StarterPlayer > StarterPlayerScripts
+-- ARVANE.client.luau
 -- UI dari ArvaneUI.client.luau disinkronkan langsung dengan sistem fishing & teleport.
 local Players = game:GetService("Players")
 local Input = game:GetService("UserInputService")
