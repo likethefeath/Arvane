@@ -92,7 +92,23 @@ local function selectedRodName()
 	if rod and rod:IsA("StringValue") and rod.Value ~= "" then
 		return rod.Value
 	end
+	return nil
 end
+
+local function characterRoot(character: Model?): BasePart?
+	local root = character and character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then return root end
+	return nil
+end
+
+-- Let Angler use the existing fishing loop without overwriting the player's saved settings.
+local function fishingEnabled(key)
+	local mode = _G.__ArvaneFishingMode
+	if mode == "tools" then return false end
+	if mode == "angler" then return true end
+	return _G.Config and _G.Config[key]
+end
+_G.__ArvaneFishingMode = nil
 
 -- ===== LOAD FISHING MODULES (once) =====
 if not _G.__ArvaneFishingLoaded then
@@ -112,12 +128,12 @@ if not _G.__ArvaneFishingLoaded then
 		local THROTTLE = 0.01
 
 		local function GetTargetPosition(hrp)
-			if not hrp then hrp = LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart") end
+			if not hrp then hrp = characterRoot(LocalPlayer.Character) end
 			if not hrp then return nil end
 			local hrpPos = hrp.Position
-			local carrotSecretFolder = workspace:FindFirstChild("world")
-				and workspace.world:FindFirstChild("map")
-				and workspace.world.map:FindFirstChild("Carrot Secret")
+			local world = workspace:FindFirstChild("world")
+			local map = world and world:FindFirstChild("map")
+			local carrotSecretFolder = map and map:FindFirstChild("Carrot Secret")
 			if carrotSecretFolder then
 				local closestDist, closestMesh = math.huge, nil
 				for _, model in ipairs(carrotSecretFolder:GetChildren()) do
@@ -165,7 +181,7 @@ if not _G.__ArvaneFishingLoaded then
 
 		local function InstantTeleportBobber(bobber, targetCF, hrp)
 			if not bobber or not bobber.Parent then return targetCF end
-			local humanoidRootPart = hrp or (LocalPlayer.Character and LocalPlayer.Character:FindFirstChild("HumanoidRootPart"))
+			local humanoidRootPart = hrp or characterRoot(LocalPlayer.Character)
 			local finalCF = targetCF or GetTargetPosition(humanoidRootPart)
 			if not finalCF then return targetCF end
 			pcall(function() bobber:PivotTo(finalCF) end)
@@ -176,16 +192,11 @@ if not _G.__ArvaneFishingLoaded then
 
 		local function getCastRemote()
 			if castRemote and castRemote.Parent then return castRemote end
-			pcall(function()
-				local pkg = ReplicatedStorage:FindFirstChild("packages")
-				local net = pkg and pkg:FindFirstChild("Net")
-				if net then castRemote = net:FindFirstChild("RF/FishingRod/Cast") end
-				if not castRemote then
-					castRemote = ReplicatedStorage:WaitForChild("packages", 5)
-						:WaitForChild("Net", 5)
-						:WaitForChild("RF/FishingRod/Cast", 5)
-				end
-			end)
+			local pkg = ReplicatedStorage:WaitForChild("packages", 5)
+			if not pkg then return nil end
+			local net = pkg:WaitForChild("Net", 5)
+			if not net then return nil end
+			castRemote = net:WaitForChild("RF/FishingRod/Cast", 5)
 			return castRemote
 		end
 
@@ -196,7 +207,7 @@ if not _G.__ArvaneFishingLoaded then
 				local rod = char:FindFirstChild(rodName)
 				if rod then return rod end
 			end
-			if _G.Config.isEquipRpd then return nil end
+			if fishingEnabled("isEquipRpd") then return nil end
 			for _, v in ipairs(char:GetChildren()) do
 				if v:IsA("Tool") then return v end
 			end
@@ -215,7 +226,7 @@ if not _G.__ArvaneFishingLoaded then
 		task.spawn(function()
 			while true do
 				task.wait(1)
-				if not (_G.Config and _G.Config.AutoCast) or _G.IsReeling then continue end
+				if not fishingEnabled("AutoCast") or _G.IsReeling then continue end
 				local now = tick()
 				if state == S_LOCK and lockStartTick > 0 and (now - lockStartTick > 4) then
 					pcall(function()
@@ -251,7 +262,7 @@ if not _G.__ArvaneFishingLoaded then
 			local now = tick()
 			if now - lastTick < THROTTLE then return end
 			lastTick = now
-			if not (_G.Config and _G.Config.AutoCast) then return end
+			if not fishingEnabled("AutoCast") then return end
 			local char = LocalPlayer.Character
 			if not char or _G.IsReeling then return end
 			if char:GetAttribute("Reeling") then
@@ -261,7 +272,7 @@ if not _G.__ArvaneFishingLoaded then
 				if (reelGui and reelGui.Enabled) or (shakeui and shakeui.Enabled) then return end
 				pcall(function() char:SetAttribute("Reeling", nil) end)
 			end
-			local hrp = char:FindFirstChild("HumanoidRootPart")
+			local hrp = characterRoot(char)
 			if not hrp then return end
 			local rod = getRod(char)
 			if not rod then resetState(); return end
@@ -271,7 +282,7 @@ if not _G.__ArvaneFishingLoaded then
 			elseif state == S_WAIT then
 				local b = rod:FindFirstChild("bobber") or rod:FindFirstChild("Bobber")
 				if b and b.Parent then
-					if _G.Config.InstantCast then lockedCF = InstantTeleportBobber(b, nil, hrp) end
+					if fishingEnabled("InstantCast") then lockedCF = InstantTeleportBobber(b, nil, hrp) end
 					bobberRef = b
 					state = S_LOCK
 					lockStartTick = tick()
@@ -279,7 +290,7 @@ if not _G.__ArvaneFishingLoaded then
 					state = S_CAST
 				end
 			elseif state == S_LOCK then
-				if _G.Config.InstantCast and lockedCF and bobberRef and bobberRef.Parent then
+				if fishingEnabled("InstantCast") and lockedCF and bobberRef and bobberRef.Parent then
 					pcall(function() bobberRef:PivotTo(lockedCF) end)
 				end
 				if lockStartTick > 0 and (now - lockStartTick > 4) then
@@ -326,7 +337,7 @@ if not _G.__ArvaneFishingLoaded then
 					local barMult = (_G.__var and _G.__var.barSize) or (_G.Config and _G.Config.barSize) or 1
 					if barMult > 1 and self.barScale then self.barScale = math.clamp(self.barScale * barMult, 0.05, 1) end
 					oldUpdate(self, dt)
-					if _G.Config and _G.Config.AutoReel and _G.Config.ReelMode == "Legit" then
+					if fishingEnabled("AutoReel") and _G.Config.ReelMode == "Legit" then
 						self.fishPosition = self.barPosition
 					end
 				end
@@ -363,7 +374,7 @@ if not _G.__ArvaneFishingLoaded then
 				end
 				_G.LastCatchTick = tick()
 
-				if _G.Config.InstantReel or _G.Config.AutoPerfectCatch then
+				if fishingEnabled("InstantReel") or _G.Config.AutoPerfectCatch then
 					local chance = type(_G.Config.PerfectCatchChance) == "number" and _G.Config.PerfectCatchChance
 						or (type(_G.Config.perfectCastEnabled) == "number" and _G.Config.perfectCastEnabled or 100)
 					inst.perfect = (math.random(100) <= chance)
@@ -386,7 +397,7 @@ if not _G.__ArvaneFishingLoaded then
 								while not inst.ready and t < 3 do task.wait(0.05); t += 0.05 end
 							end
 						end
-						if _G.Config.InstantReel then
+						if fishingEnabled("InstantReel") then
 							task.wait(0.28)
 							inst.active = true; inst.ready = true; inst.progress = 100
 							pcall(function()
@@ -425,11 +436,18 @@ if not _G.__ArvaneFishingLoaded then
 		end)
 	end
 
+	-- Only custom signal wrappers can expose Fire. A Roblox connection cannot.
+	type SignalWrapper = {Fire: (SignalWrapper, ...any) -> ()}
+	local function fireConnection(connection: RBXScriptConnection | SignalWrapper, ...)
+		if typeof(connection) == "RBXScriptConnection" then return end
+		if type(connection.Fire) == "function" then connection:Fire(...) end
+	end
+
 	-- AutoShake
 	do
 		task.spawn(function()
 			while task.wait(0.01) do
-				if _G.Config and _G.Config.AutoShake then
+				if fishingEnabled("AutoShake") then
 					local pg = player:FindFirstChild("PlayerGui")
 					local shakeui = pg and pg:FindFirstChild("shakeui")
 					local safezone = shakeui and shakeui:FindFirstChild("safezone")
@@ -438,8 +456,8 @@ if not _G.__ArvaneFishingLoaded then
 							if (btn:IsA("ImageButton") or btn:IsA("TextButton")) and btn.Visible then
 								pcall(function()
 									if getconnections then
-										for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do conn:Fire() end
-										for _, conn in ipairs(getconnections(btn.Activated)) do conn:Fire() end
+										for _, conn in ipairs(getconnections(btn.MouseButton1Click)) do pcall(fireConnection, conn) end
+										for _, conn in ipairs(getconnections(btn.Activated)) do pcall(fireConnection, conn) end
 									elseif firesignal then
 										firesignal(btn.MouseButton1Click); firesignal(btn.Activated)
 									end
@@ -454,6 +472,7 @@ if not _G.__ArvaneFishingLoaded then
 
 	-- AutoMinigame (Nuke)
 	do
+		type UpvalueSetter = (target: (...any) -> ...any, index: number, value: number) -> ()
 		local AutoNukeEnabled = false
 		local function pressButton(btn)
 			if not btn then return end
@@ -465,20 +484,22 @@ if not _G.__ArvaneFishingLoaded then
 					pcall(function() firesignal(btn.MouseButton1Click) end)
 				end
 				if getconnections then
-					for _, c in pairs(getconnections(btn.Activated)) do pcall(function() c:Fire(mockInput) end) end
-					for _, c in pairs(getconnections(btn.MouseButton1Click)) do pcall(function() c:Fire() end) end
+					for _, c in pairs(getconnections(btn.Activated)) do pcall(fireConnection, c, mockInput) end
+					for _, c in pairs(getconnections(btn.MouseButton1Click)) do pcall(fireConnection, c) end
 				end
 			end)
 		end
 		task.spawn(function()
 			while true do
 				task.wait(1)
-				if AutoNukeEnabled and getgc and debug and debug.info and debug.setupvalue then
+				local candidate = AutoNukeEnabled and debug and rawget(debug, "setupvalue")
+				if type(candidate) == "function" and getgc and debug.info then
+					local setUpvalue = candidate :: UpvalueSetter
 					pcall(function()
 						for _, v in pairs(getgc(true)) do
 							if type(v) == "function" and debug.info(v, "n") == "LoopMinigame" then
 								while AutoNukeEnabled do
-									if not pcall(function() debug.setupvalue(v, 13, workspace:GetServerTimeNow() - 10) end) then break end
+									if not pcall(function() setUpvalue(v, 13, workspace:GetServerTimeNow() - 10) end) then break end
 									task.wait(0.05)
 								end
 							end
@@ -533,11 +554,13 @@ if not _G.__ArvaneFishingLoaded then
 				task.wait(10)
 				if _G.Config and _G.Config.AutoBuyRod then
 					pcall(function()
-						local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+						local hrp = characterRoot(player.Character)
 						if hrp then
 							for _, p in ipairs(workspace:GetDescendants()) do
 								if p:IsA("ProximityPrompt") and (p.ActionText:lower():find("rod") or p.ActionText:lower():find("buy")) then
-									local part = p.Parent:IsA("BasePart") and p.Parent or p.Parent:FindFirstChildWhichIsA("BasePart")
+									local parent = p.Parent
+									if not parent then continue end
+									local part = parent:IsA("BasePart") and parent or parent:FindFirstChildWhichIsA("BasePart")
 									if part and (hrp.Position - part.Position).Magnitude <= (p.MaxActivationDistance + 5) then
 										triggerPrompt(p)
 									end
@@ -571,19 +594,23 @@ local settings = {Notifikasi = true, Suara = false, Animasi = true}
 local connections, syncRefreshers = {}, {}
 local currentPage, minimized, confirming, disposed = nil, false, false, false
 
-local function new(class, parent, props)
-	local obj = Instance.new(class)
+local function applyProperties(obj, props)
 	for key, value in pairs(props) do obj[key] = value end
+end
+
+-- Keep the concrete class inferred by Instance.new at each call site.
+local function configure<T>(obj: T & Instance, parent: Instance, props: {[string]: unknown}): T
+	applyProperties(obj, props)
 	obj.Parent = parent
 	return obj
 end
 
-local gui = new("ScreenGui", playerGui, {
+local gui = configure(Instance.new("ScreenGui"), playerGui, {
 	Name = "ArvaneUI", ResetOnSpawn = false, ScreenInsets = Enum.ScreenInsets.CoreUISafeInsets,
 	ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
 })
 
-local uiAction = new("BindableEvent", gui, {Name = "Action"})
+local uiAction = configure(Instance.new("BindableEvent"), gui, {Name = "Action"})
 
 local function listen(signal, handler)
 	table.insert(connections, signal:Connect(handler))
@@ -595,36 +622,36 @@ end)
 
 local function animate(obj, props, duration)
 	if not settings.Animasi then
-		for key, value in pairs(props) do obj[key] = value end
+		applyProperties(obj, props)
 		return
 	end
 	Tweens:Create(obj, TweenInfo.new(duration or 0.15, Enum.EasingStyle.Quart), props):Play()
 end
 
-local function round(obj, radius) new("UICorner", obj, {CornerRadius = UDim.new(0, radius)}) end
-local function outline(obj, color, transparency, thickness)
-	return new("UIStroke", obj, {
+local function round(obj, radius) configure(Instance.new("UICorner"), obj, {CornerRadius = UDim.new(0, radius)}) end
+local function outline(obj, color, transparency, thickness): UIStroke
+	return configure(Instance.new("UIStroke"), obj, {
 		ApplyStrokeMode = Enum.ApplyStrokeMode.Border, Thickness = thickness or 1,
 		Color = color or C.line, Transparency = transparency or 0,
 	})
 end
-local function rect(parent, name, pos, size, color, radius)
-	local f = new("Frame", parent, {
+local function rect(parent, name, pos, size, color, radius): Frame
+	local f = configure(Instance.new("Frame"), parent, {
 		Name = name, Position = pos, Size = size, BorderSizePixel = 0,
 		BackgroundTransparency = color and 0 or 1, BackgroundColor3 = color or C.text,
 	})
 	if radius then round(f, radius) end
 	return f
 end
-local function label(parent, text, pos, size, fontSize, color, font)
-	return new("TextLabel", parent, {
+local function label(parent, text, pos, size, fontSize, color, font): TextLabel
+	return configure(Instance.new("TextLabel"), parent, {
 		Name = "Label", Position = pos, Size = size, BackgroundTransparency = 1,
 		Text = text, TextSize = fontSize, TextColor3 = color or C.text, Font = font or medium,
 		TextXAlignment = Enum.TextXAlignment.Left, TextTruncate = Enum.TextTruncate.AtEnd,
 	})
 end
-local function button(parent, name, pos, size, color, radius)
-	local b = new("TextButton", parent, {
+local function button(parent, name, pos, size, color, radius): TextButton
+	local b = configure(Instance.new("TextButton"), parent, {
 		Name = name, Position = pos, Size = size, Text = "", AutoButtonColor = false,
 		BorderSizePixel = 0, BackgroundTransparency = color and 0 or 1,
 		BackgroundColor3 = color or C.card,
@@ -673,13 +700,39 @@ local function icon(parent, kind, pos, color)
 	return root
 end
 
+local function brandTitle(parent, pos, height, fontSize)
+	local orange = rgb(255, 145, 45)
+	local row = rect(parent, "ARVANE X MAJESTY", pos, px(0, height))
+	row.AutomaticSize = Enum.AutomaticSize.X
+	configure(Instance.new("UIListLayout"), row, {
+		FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder,
+		VerticalAlignment = Enum.VerticalAlignment.Center, Padding = UDim.new(0, 5),
+	})
+	local function word(text, order, color)
+		local item = label(row, text, px(0, 0), px(0, height), fontSize, color, bold)
+		item.Name, item.LayoutOrder = text, order
+		item.AutomaticSize, item.TextTruncate = Enum.AutomaticSize.X, Enum.TextTruncate.None
+		return item
+	end
+	word("ARVANE", 1, accent)
+	local cross = word("X", 2, Color3.new(1, 1, 1))
+	configure(Instance.new("UIGradient"), cross, {
+		Rotation = 0,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, accent), ColorSequenceKeypoint.new(0.2, accent),
+			ColorSequenceKeypoint.new(0.8, orange), ColorSequenceKeypoint.new(1, orange),
+		}),
+	})
+	word("MAJESTY", 3, orange)
+end
+
 local area = rect(gui, "SafeArea", px(0, 0), full)
 local anchor = rect(area, "Anchor", UDim2.fromScale(0.5, 0.5), px(720, 405))
 anchor.AnchorPoint = center
-local fit = new("UIScale", anchor, {Scale = 1})
+local fit = configure(Instance.new("UIScale"), anchor, {Scale = 1})
 local window = rect(anchor, "Window", UDim2.fromScale(0.5, 0.5), full, C.base, 16)
 window.AnchorPoint, window.Active = center, true
-local zoom = new("UIScale", window, {Scale = 1})
+local zoom = configure(Instance.new("UIScale"), window, {Scale = 1})
 outline(window, rgb(62, 71, 92))
 local panel = rect(window, "Panel", px(0, 0), full)
 local top = rect(panel, "Titlebar", px(0, 0), dim(1, 0, 0, 48), C.bar, 16)
@@ -687,14 +740,14 @@ rect(top, "Fill", px(0, 22), dim(1, 0, 0, 26), C.bar)
 rect(top, "Line", px(0, 47), dim(1, 0, 0, 1), C.line)
 local handle = rect(top, "Drag", px(0, 0), dim(1, -94, 1, -1))
 handle.Active = true
-icon(handle, "Arvane", px(26, 24))
-label(handle, "ARVANE", px(46, 0), px(85, 48), 16, C.text, bold)
-rect(handle, "Divider", px(128, 15), px(1, 18), C.line)
-local pageTitle = label(handle, "", px(140, 0), dim(1, -140, 1, 0), 13, C.muted)
+brandTitle(handle, px(46, 0), 48, 16)
+local titleDivider = rect(handle, "Divider", px(230, 15), px(1, 18), C.line)
+local pageTitle = label(handle, "", px(242, 0), px(92, 48), 13, C.muted)
 local identity = rect(handle, "Profile", dim(1, -169, 0, 0), px(169, 48))
-local userName = label(identity, "@" .. player.Name, px(0, 0), px(131, 48), 12, C.muted)
+local userName = label(identity, "@" .. player.Name, px(131, 0), px(131, 48), 12, C.muted)
+userName.AnchorPoint = Vector2.new(1, 0)
 userName.TextXAlignment = Enum.TextXAlignment.Right
-local avatar = new("ImageLabel", identity, {
+local avatar = configure(Instance.new("ImageLabel"), identity, {
 	Name = "Avatar", Size = px(29, 29), Position = px(140, 9),
 	BackgroundColor3 = C.hover, BorderSizePixel = 0,
 	Image = "rbxthumb://type=AvatarHeadShot&id=" .. player.UserId .. "&w=150&h=150",
@@ -711,17 +764,29 @@ local nav = rect(panel, "Menu", px(0, 48), dim(0, 158, 1, -48))
 local rule = rect(nav, "Line", dim(1, -1, 0, 10), dim(0, 1, 1, -20), C.line)
 local content = rect(panel, "Content", px(172, 60), dim(1, -186, 1, -74))
 local names = {"Home", "Main", "Teleport", "Misc", "About"}
-local tabs, pages = {}, {}
+local tabs = {}
+local pages: {[string]: Frame | ScrollingFrame} = {}
+type SubTab = {
+	button: TextButton,
+	title: TextLabel,
+	dot: Frame,
+	page: ScrollingFrame,
+	update: () -> (),
+}
+local function submenu(items: {string})
+	local entries: {[string]: SubTab} = {}
+	return {names = items, selected = items[1], tabs = entries, searching = false}
+end
 local submenus = {
-	Main = {names = {"Fishing", "Fishing Settings", "Automation"}},
-	Teleport = {names = {"Player", "Area", "Island", "NPC"}},
+	Main = submenu({"Fishing", "Fishing Settings", "Automation"}),
+	Teleport = submenu({"Player", "Area", "Island", "NPC"}),
 }
 local subnav = rect(nav, "Submenu", px(0, 0), px(0, 0))
 subnav.Visible = false
-local layoutNavigation, orbitTween, sliderInput, teleportSearch
+local layoutNavigation, orbitTween, sliderInput, teleportSearch, drag
 
-local function scrollPage(parent, name)
-	local page = new("ScrollingFrame", parent, {
+local function scrollPage(parent, name): ScrollingFrame
+	local page = configure(Instance.new("ScrollingFrame"), parent, {
 		Name = name, Size = full, BackgroundTransparency = 1, BorderSizePixel = 0,
 		ScrollingDirection = Enum.ScrollingDirection.Y, ScrollBarThickness = 3, ScrollBarImageColor3 = accent,
 		CanvasSize = px(0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y, Visible = false,
@@ -763,15 +828,16 @@ local function showPage(name, target)
 	end
 	local active = menu and menu.tabs[menu.selected].page or pages[name]
 	if showCoordinates then active = coordinates end
-	active.CanvasPosition = Vector2.zero
+	if active:IsA("ScrollingFrame") then active.CanvasPosition = Vector2.zero end
 	layoutNavigation()
 	syncOrbit()
 end
 
 for i, name in ipairs(names) do
 	if submenus[name] then
-		pages[name] = rect(content, name, px(0, 0), full)
-		pages[name].Visible = false
+		local container = rect(content, name, px(0, 0), full)
+		container.Visible = false
+		pages[name] = container
 	else
 		pages[name] = scrollPage(content, name)
 	end
@@ -813,10 +879,8 @@ local function addSubTab(parent, menu, name)
 end
 
 for parent, menu in pairs(submenus) do
-	menu.selected = menu.names[1]
-	menu.tabs = {}
 	menu.arrow = icon(tabs[parent].button, "Chevron", dim(1, -17, 0.5, 0), C.muted)
-	new("UIScale", menu.arrow, {Scale = 0.74})
+	configure(Instance.new("UIScale"), menu.arrow, {Scale = 0.74})
 	for _, name in ipairs(menu.names) do
 		addSubTab(parent, menu, name)
 	end
@@ -826,11 +890,11 @@ end
 local home = pages.Home
 local banner = rect(home, "Welcome", px(2, 2), dim(1, -5, 0, 150), Color3.new(1, 1, 1), 13)
 banner.ClipsDescendants = true
-local sky = new("UIGradient", banner, {Rotation = 12})
+local sky = configure(Instance.new("UIGradient"), banner, {Rotation = 12})
 local rim = outline(banner)
 local system = rect(banner, "Orbit", dim(1, -102, 0.5, 0), px(180, 180))
 system.AnchorPoint = center
-local artScale = new("UIScale", system, {Scale = 1})
+local artScale = configure(Instance.new("UIScale"), system, {Scale = 1})
 
 local function disk(x, y, diameter, color, parent)
 	local d = rect(parent or system, "Disk", px(x, y), px(diameter, diameter), color, diameter)
@@ -839,10 +903,10 @@ local function disk(x, y, diameter, color, parent)
 end
 for i, diameter in ipairs({114, 156, 208}) do outline(disk(90, 90, diameter), C.text, 0.77 + i * 0.05) end
 local planet = disk(90, 90, 84, Color3.new(1, 1, 1))
-local surface = new("UIGradient", planet, {Rotation = 57}); outline(planet, C.text, 0.74)
+local planetGradient = configure(Instance.new("UIGradient"), planet, {Rotation = 57}); outline(planet, C.text, 0.74)
 local orbit = rect(system, "MoonOrbit", px(0, 0), full)
 local moon = disk(32, 142, 16, Color3.new(1, 1, 1), orbit)
-local moonSurface = new("UIGradient", moon, {Rotation = 74})
+local moonSurface = configure(Instance.new("UIGradient"), moon, {Rotation = 74})
 orbitTween = Tweens:Create(orbit, TweenInfo.new(42, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1), {Rotation = 360})
 gui.Destroying:Connect(function() orbitTween:Cancel() end)
 disk(142, 67, 6, C.text); disk(66, 16, 4, C.text, orbit)
@@ -854,7 +918,7 @@ sky.Color = ColorSequence.new({
 	ColorSequenceKeypoint.new(0.78, C.base:Lerp(deep, 0.58)),
 	ColorSequenceKeypoint.new(1, C.bar:Lerp(deep, 0.31)),
 })
-surface.Color = ColorSequence.new({
+planetGradient.Color = ColorSequence.new({
 	ColorSequenceKeypoint.new(0, C.text),
 	ColorSequenceKeypoint.new(0.28, accent),
 	ColorSequenceKeypoint.new(0.56, deep),
@@ -885,7 +949,7 @@ local teleportMenu = submenus.Teleport
 local searchBar = rect(pages.Teleport, "SearchBar", px(3, 2), dim(1, -10, 0, 40), C.card, 10)
 local searchBorder = outline(searchBar)
 icon(searchBar, "Search", dim(0, 21, 0.5, 0), C.muted)
-teleportSearch = new("TextBox", searchBar, {
+teleportSearch = configure(Instance.new("TextBox"), searchBar, {
 	Name = "Search", Position = px(40, 0), Size = dim(1, -80, 1, 0), BackgroundTransparency = 1,
 	Text = "", PlaceholderText = "Search player, NPC, or location", PlaceholderColor3 = C.muted,
 	TextColor3 = C.text, Font = medium, TextSize = 13, TextXAlignment = Enum.TextXAlignment.Left,
@@ -933,7 +997,8 @@ coordStatus.TextWrapped = true
 local function setStatus(output, message, good)
 	output.Text = good and not settings.Notifikasi and "" or message
 	output.TextColor3 = good and accent or C.muted
-	if output ~= coordStatus then output.Parent.CanvasPosition = Vector2.zero end
+	local parent = output.Parent
+	if output ~= coordStatus and parent and parent:IsA("ScrollingFrame") then parent.CanvasPosition = Vector2.zero end
 end
 
 local function selectPlayer(target)
@@ -941,8 +1006,8 @@ local function selectPlayer(target)
 		setStatus(playerStatus, "That player left the server.", false)
 		return
 	end
-	local hrp = target.Character and target.Character:FindFirstChild("HumanoidRootPart")
-	local myHRP = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local hrp = characterRoot(target.Character)
+	local myHRP = characterRoot(player.Character)
 	if not hrp or not myHRP then
 		setStatus(playerStatus, "Character not ready.", false)
 		return
@@ -971,11 +1036,12 @@ end
 local function scrollingChoices(page, offset, showCategory)
 	page.AutomaticCanvasSize = Enum.AutomaticSize.None
 	local body = rect(page, "Destinations", px(3, offset), dim(1, -10, 0, 0))
-	local items, pool, stride, first = {}, {}, 50, 0
-	local function createRow()
+	local items, pool, stride, first, visibleRows = {}, {}, 50, 0, 0
+	local function createRow(slot)
 		local row = {}
 		row.button, row.title, row.tag = teleportRow(body, "", "", 0, function()
-			local choice = row.choice
+			if slot > visibleRows then return end
+			local choice = items[first + slot - 1]
 			if not choice then return end
 			if showCategory then showPage("Teleport", choice.category) end
 			choice.onSelect()
@@ -988,15 +1054,15 @@ local function scrollingChoices(page, offset, showCategory)
 		-- Both positions are screen pixels. Convert their difference back to unscaled UI units.
 		local scroll = (page.AbsolutePosition.Y - body.AbsolutePosition.Y) / fit.Scale
 		local start = math.max(1, math.floor(scroll / stride))
-		if start == first then return end
-		first = start
-		-- At most seven rows fit at the largest panel height, plus a buffer on each side.
-		for slot = 1, 10 do
+		-- Keep a small buffer above and below the viewport as the window grows.
+		local rows = math.max(10, math.ceil(page.AbsoluteSize.Y / fit.Scale / stride) + 3)
+		if start == first and rows == visibleRows then return end
+		first, visibleRows = start, rows
+		for slot = 1, math.max(#pool, math.min(rows, #items)) do
 			local index = first + slot - 1
-			local choice, row = items[index], pool[slot]
+			local choice, row = slot <= rows and items[index], pool[slot]
 			if choice then
-				if not row then row = createRow(); pool[slot] = row end
-				row.choice = choice
+				if not row then row = createRow(slot); pool[slot] = row end
 				local detailed = choice.location ~= nil
 				local height = stride - 6
 				row.button.Name, row.button.Visible = choice.name, true
@@ -1012,11 +1078,12 @@ local function scrollingChoices(page, offset, showCategory)
 					row.gps.TextColor3 = choice.checkGPS and rgb(255, 195, 104) or C.muted
 				end
 			elseif row then
-				row.choice, row.button.Visible = nil, false
+				row.button.Visible = false
 			end
 		end
 	end
 	page:GetPropertyChangedSignal("CanvasPosition"):Connect(refresh)
+	page:GetPropertyChangedSignal("AbsoluteSize"):Connect(refresh)
 	body:GetPropertyChangedSignal("AbsolutePosition"):Connect(refresh)
 	fit:GetPropertyChangedSignal("Scale"):Connect(refresh)
 	return function(entries, keepScroll)
@@ -1119,7 +1186,7 @@ listen(Players.PlayerRemoving, refreshPlayers)
 refreshPlayers()
 
 local function teleportToCoordinates(x, y, z, output, message)
-	local hrp = player.Character and player.Character:FindFirstChild("HumanoidRootPart")
+	local hrp = characterRoot(player.Character)
 	if not hrp then
 		setStatus(output, "Waiting for your character to spawn.", false)
 		return
@@ -1221,7 +1288,7 @@ local function addNPCs(destinations)
 		local name, location, x, y, z, checkGPS = table.unpack(data)
 		local key = searchKey(name)
 		local choice = {
-			category = "NPC", index = i, name = name, text = name, location = location,
+			category = "NPC", index = i, name = name, text = name, location = location, xyz = {x, y, z},
 			key = key, searchText = key .. " " .. searchKey(location),
 			gps = (checkGPS and "Check GPS  " or "GPS  ") .. x .. ", " .. y .. ", " .. z,
 			checkGPS = checkGPS,
@@ -1746,7 +1813,7 @@ for i, axis in ipairs({"X", "Y", "Z"}) do
 	local field = rect(coordPanel, axis, dim((i - 1) / 3, (i - 1) * 3, 0, 0), dim(1 / 3, -6, 0, 40), C.base, 8)
 	local border = outline(field)
 	label(field, axis, px(9, 0), px(14, 40), 12, C.muted, bold)
-	local box = new("TextBox", field, {
+	local box = configure(Instance.new("TextBox"), field, {
 		Name = axis, Size = dim(1, -30, 1, 0), Position = px(24, 0), BackgroundTransparency = 1,
 		Text = "", PlaceholderText = "0", PlaceholderColor3 = C.muted, TextColor3 = C.text,
 		Font = medium, TextSize = 14, ClearTextOnFocus = false, ClipsDescendants = true,
@@ -1803,6 +1870,320 @@ for i, option in ipairs({
 end
 
 local config = _G.Config
+
+-- MiscFishing cleanup runs locally and only for the current UI session.
+local function setupMiscCleanup(fishNames, inventoryFish)
+	local fishConnections, hidden = {}, {}
+	local fishGeneration, hiddenCount = 0, 0
+	local fishStatus
+	local fishHelp = "Hides catches, held fish and fish in the water. Keeps inventory items."
+	local catalog = {tuna = true, bass = true, snapper = true}
+	local verifiedTools = setmetatable({}, {__mode = "k"})
+	for _, name in ipairs(fishNames) do catalog[searchKey(name)] = true end
+	local fishContainers = {
+		fish = true, fishes = true, fishmodel = true, fishmodels = true, roamingfish = true,
+		caughtfish = true, catchmodel = true, reelfish = true, fishdisplay = true,
+		reelingfish = true, hookedfish = true, fishmesh = true, fishclone = true,
+	}
+	local protected = {
+		boats = true, events = true, hunts = true, npcs = true, zones = true, map = true,
+		nature = true, props = true, decorations = true, structures = true, islands = true,
+		inventory = true, hotbar = true, backpack = true, bestiary = true, arvaneui = true,
+	}
+	local function isException(name)
+		local lower = name:lower()
+		return lower:find("crate", 1, true) or lower:find("chest", 1, true) or lower:find("totem", 1, true)
+	end
+	local function containsLocalCharacter(item)
+		local character = player.Character
+		return character and (item == character or character:IsDescendantOf(item))
+	end
+	local function updateFishStatus()
+		if not fishStatus or disposed then return end
+		if not config.DeleteFishModel then fishStatus.Text = fishHelp
+		elseif hiddenCount == 0 then fishStatus.Text = "Watching for catches, held fish and fish in the water..."
+		else fishStatus.Text = "Fish visuals hidden this session · " .. hiddenCount end
+	end
+	local function isFishVisual(item)
+		local current, matched, viewport, catchUI = item, false, false, false
+		while current and current ~= workspace and current ~= playerGui do
+			local name = current.Name
+			local key = searchKey(name):gsub("_", "")
+			if protected[key] or isException(name) then return false end
+			if current:IsA("ViewportFrame") then viewport = true end
+			if key == "catch" or key == "caught" or key == "catchdisplay" then catchUI = true end
+			local model = current:IsA("Model")
+			local tool = current:IsA("Tool")
+			if current == player.Character or (model and current:FindFirstChildOfClass("Humanoid")) then
+				-- Character body parts must never inherit a match from a player's name.
+				return matched
+			end
+			local species = current:GetAttribute("FishName")
+			if type(species) == "string" and species ~= "" then
+				if isException(species) then return false end
+				matched = true
+			end
+			if fishContainers[key] or current:GetAttribute("IsFish") == true or verifiedTools[current] then matched = true end
+			if model or tool or current:IsA("BasePart") then
+				local baseName = searchKey(name:gsub("%b[]", ""):gsub("_%d+$", ""))
+				if catalog[key] or catalog[baseName] or fishContainers[baseName] then matched = true end
+			end
+			if tool and not matched then return false end
+			current = current.Parent
+		end
+		-- A catch viewport may live in PlayerGui. Never hide the 2D reel controls.
+		return (current == workspace and matched) or (current == playerGui and viewport and (matched or catchUI))
+	end
+	local function visualProperty(item)
+		if item:IsA("BasePart") or item:IsA("Decal") then return "LocalTransparencyModifier", 1 end
+		if item:IsA("ViewportFrame") then return "ImageTransparency", 1 end
+		if item:IsA("Beam") or item:IsA("Trail") or item:IsA("ParticleEmitter")
+			or item:IsA("Highlight") or item:IsA("BillboardGui") or item:IsA("SurfaceGui") then
+			return "Enabled", false
+		end
+		return nil, nil
+	end
+	local function restoreVisual(item)
+		local state = hidden[item]
+		if not state then return end
+		hidden[item] = nil
+		state.connection:Disconnect()
+		if item[state.key] == state.target then item[state.key] = state.original end
+	end
+	local function cleanItem(item)
+		if disposed or not config.DeleteFishModel or hidden[item] then return end
+		local key, target = visualProperty(item)
+		if not key or not isFishVisual(item) then return end
+		local state = {key = key, target = target, original = item[key]}
+		hidden[item] = state
+		item[key] = target
+		-- Camera and catch animations can overwrite transparency while the fish is visible.
+		state.connection = item:GetPropertyChangedSignal(key):Connect(function()
+			if hidden[item] ~= state or item[key] == target then return end
+			state.original = item[key]
+			item[key] = target
+		end)
+		hiddenCount += 1
+		updateFishStatus()
+	end
+	local function scanVisuals(container)
+		for _, item in ipairs(container:GetDescendants()) do cleanItem(item) end
+	end
+	local function checkHeld()
+		local character = player.Character
+		local tool = character and character:FindFirstChildOfClass("Tool")
+		if not tool or isException(tool.Name) then return end
+		local key = searchKey(tool.Name)
+		if not verifiedTools[tool] and not catalog[key] and not key:find("rod", 1, true)
+			and tool:FindFirstChild("link") and inventoryFish(tool) then
+			-- A generic tool name is not evidence that every object with that name is a fish.
+			verifiedTools[tool] = true
+		end
+		if tool.Parent == character then scanVisuals(tool) end
+	end
+	local function DeleteFishModel(value)
+		config.DeleteFishModel = value
+		fishGeneration += 1
+		local generation = fishGeneration
+		for _, conn in ipairs(fishConnections) do conn:Disconnect() end
+		table.clear(fishConnections)
+		for item in pairs(hidden) do restoreVisual(item) end
+		hiddenCount = 0
+		updateFishStatus()
+		if not value then return end
+		local function watch(signal, callback)
+			table.insert(fishConnections, signal:Connect(callback))
+		end
+		local function added(item)
+			if generation ~= fishGeneration or disposed or not item.Parent then return end
+			if not visualProperty(item) and not item:IsA("Tool") then return end
+			local world = workspace:FindFirstChild("world")
+			local map = world and world:FindFirstChild("map")
+			if map and item:IsDescendantOf(map) then return end
+			cleanItem(item)
+			if hidden[item] then return end
+			local parent = item.Parent
+			if not (item:IsA("Tool") or parent:IsA("Model") or parent:IsA("Tool")
+				or parent == workspace or parent == workspace.CurrentCamera or parent.Name:lower() == "active") then return end
+			task.delay(0.01, function()
+				if generation ~= fishGeneration or disposed or not item.Parent then return end
+				if item:IsA("Tool") and item.Parent == player.Character then checkHeld()
+				else cleanItem(item) end
+			end)
+		end
+		for _, scene in ipairs({workspace, playerGui}) do
+			watch(scene.DescendantAdded, added)
+			watch(scene.DescendantRemoving, restoreVisual)
+			for _, child in ipairs(scene:GetChildren()) do
+				local key = searchKey(child.Name)
+				if not protected[key] and key ~= "world" and not child:IsA("Terrain") then
+					cleanItem(child)
+					scanVisuals(child)
+				end
+			end
+		end
+		local world = workspace:FindFirstChild("world")
+		if world then
+			for _, child in ipairs(world:GetChildren()) do
+				local key = searchKey(child.Name)
+				if key == "active" or fishContainers[key] then scanVisuals(child) end
+			end
+		end
+		local elapsed = 0
+		watch(RunService.Heartbeat, function(delta)
+			elapsed += delta
+			if elapsed < 1 then return end
+			elapsed = 0
+			checkHeld()
+		end)
+		checkHeld()
+	end
+
+	-- Detach locally and keep the original parents for each independent toggle.
+	local scenery = {"nature", "props", "decorations", "structures", "islands"}
+	local removedMap, removedCharacters, owners = {}, {}, {}
+	local platform: Part?
+	local lastRoot, cleanupConnection
+	local function detach(item, cache)
+		local parent = item.Parent
+		if parent and not containsLocalCharacter(item) and pcall(function() item.Parent = nil end) then
+			cache[item] = parent
+		end
+	end
+	local function restore(cache)
+		for item, parent in pairs(cache) do
+			if not item.Parent and (parent == workspace or parent:IsDescendantOf(workspace)) then
+				-- Streaming may already have destroyed a cached instance.
+				pcall(function() item.Parent = parent end)
+			end
+		end
+		table.clear(cache)
+	end
+	local function refreshMap()
+		if disposed or not config.DeleteMap then return end
+		local root = characterRoot(player.Character)
+		if not root then return end
+		local pos = root.Position
+		local base = platform
+		if not base or not base.Parent then
+			base = Instance.new("Part")
+			base.Name = "AntiFallBaseplate"
+			base.Size = Vector3.new(512, 2, 512)
+			base.Anchored, base.CanCollide = true, true
+			base.Transparency, base.Color = 0.5, C.green
+			base.Material = Enum.Material.SmoothPlastic
+			platform = base
+			lastRoot = nil
+		end
+		if lastRoot ~= root then
+			lastRoot = root
+			base.Position = Vector3.new(pos.X, pos.Y - 4.2, pos.Z)
+			base.Parent = workspace
+		else
+			local floor = base.Position
+			if math.abs(pos.X - floor.X) > 128 or math.abs(pos.Z - floor.Z) > 128 then
+				base.Position = Vector3.new(pos.X, floor.Y, pos.Z)
+			end
+			if pos.Y < floor.Y - 20 then
+				root.AssemblyLinearVelocity = Vector3.zero
+				root.CFrame = CFrame.new(pos.X, floor.Y + 4, pos.Z)
+			end
+		end
+		local world = workspace:FindFirstChild("world")
+		if not world then return end
+		local map = world:FindFirstChild("map")
+		if map then
+			for _, item in ipairs(map:GetChildren()) do detach(item, removedMap) end
+		end
+		for _, name in ipairs(scenery) do
+			local item = world:FindFirstChild(name)
+			if item then detach(item, removedMap) end
+		end
+	end
+	local function forgetOldCharacters()
+		for model, owner in pairs(owners) do
+			if owner.Parent ~= Players or owner.Character ~= model then
+				removedCharacters[model], owners[model] = nil, nil
+			end
+		end
+	end
+	local function refreshCharacters()
+		if disposed or not config.DeletePlayer then return end
+		forgetOldCharacters()
+		if not player.Character then return end
+		for _, other in ipairs(Players:GetPlayers()) do
+			local model = other.Character
+			if other ~= player and model and model:IsDescendantOf(workspace) then
+				detach(model, removedCharacters)
+				if removedCharacters[model] then owners[model] = other end
+			end
+		end
+		-- Match MiscFishing's top-level Humanoid models. Leave world.npcs alone.
+		for _, model in ipairs(workspace:GetChildren()) do
+			if model:IsA("Model") and model.Name ~= player.Name and model:FindFirstChildOfClass("Humanoid") then
+				detach(model, removedCharacters)
+			end
+		end
+	end
+	local function syncCleanupLoop()
+		if config.DeleteMap or config.DeletePlayer then
+			if cleanupConnection then return end
+			local elapsed = 0
+			cleanupConnection = RunService.Heartbeat:Connect(function(delta)
+				elapsed += delta
+				if elapsed < 1 then return end
+				elapsed = 0
+				refreshMap()
+				refreshCharacters()
+			end)
+		elseif cleanupConnection then
+			cleanupConnection:Disconnect()
+			cleanupConnection = nil
+		end
+	end
+	local function DeleteAllMap(value)
+		config.DeleteMap = value
+		syncCleanupLoop()
+		if value then
+			refreshMap()
+		else
+			restore(removedMap)
+			if platform then platform:Destroy() end
+			platform, lastRoot = nil, nil
+		end
+	end
+	local function DeleteAllCharacters(value)
+		config.DeletePlayer = value
+		syncCleanupLoop()
+		if value then
+			refreshCharacters()
+		else
+			forgetOldCharacters()
+			restore(removedCharacters)
+			table.clear(owners)
+		end
+	end
+	local function resetCleanup()
+		DeleteFishModel(false)
+		DeleteAllMap(false)
+		DeleteAllCharacters(false)
+	end
+	resetCleanup()
+	gui.Destroying:Connect(resetCleanup)
+	table.insert(syncRefreshers, resetCleanup)
+	local function cleanupToggle(title, key, y, callback, description)
+		toggle(pages.Misc, title, config, key, y, 52, callback)
+		local hint = label(pages.Misc, description, px(6, y + 55), dim(1, -16, 0, 39), 12, C.muted)
+		hint.TextWrapped = true
+		return hint
+	end
+	fishStatus = cleanupToggle("Delete Fish Model", "DeleteFishModel", 312, DeleteFishModel, fishHelp)
+	cleanupToggle("Delete All Map", "DeleteMap", 414, DeleteAllMap,
+		"Removes scenery locally and adds a safety floor. Turn off to restore the map.")
+	cleanupToggle("Delete All Characters", "DeletePlayer", 516, DeleteAllCharacters,
+		"Hides other players and top-level humanoid models locally. Keeps your character.")
+end
+
 local fishing = submenus.Main.tabs.Fishing.page
 local fishSettings = submenus.Main.tabs["Fishing Settings"].page
 sectionTitle(fishing, "Fishing")
@@ -1826,7 +2207,7 @@ end
 local AUTO_EQUIP_INTERVAL = 1
 local equipElapsed = AUTO_EQUIP_INTERVAL
 listen(RunService.Heartbeat, function(delta)
-	if disposed or not config.isEquipRpd then return end
+	if disposed or not fishingEnabled("isEquipRpd") then return end
 	equipElapsed += delta
 	if equipElapsed < AUTO_EQUIP_INTERVAL then return end
 	equipElapsed = 0
@@ -1839,11 +2220,12 @@ sellStatus.TextWrapped = true
 local function findSellAll(parent)
 	if not parent then return nil end
 	for _, name in ipairs({"sellall", "SellAll", "sellAll"}) do
-		local action = parent:FindFirstChild(name)
-		if action and (action:IsA("RemoteEvent") or action:IsA("RemoteFunction")) then
-			return action
+		local remote = parent:FindFirstChild(name)
+		if remote and (remote:IsA("RemoteEvent") or remote:IsA("RemoteFunction")) then
+			return remote
 		end
 	end
+	return nil
 end
 
 local function requestInventorySale()
@@ -1871,6 +2253,8 @@ local function displaySellStatus()
 	if config.AutoSell then
 		if _G.__ArvaneSalePending then
 			message = "Waiting for sale confirmation..."
+		elseif _G.__ArvaneFishingMode then
+			message = "Auto Sell paused during Automation."
 		else
 			local remaining = math.ceil(config.AutoSellInterval - sellElapsed)
 			message = lastSale .. "Next attempt in " .. remaining .. "s"
@@ -1891,7 +2275,7 @@ end
 table.insert(syncRefreshers, restartSellTimer)
 restartSellTimer()
 listen(RunService.Heartbeat, function(delta)
-	if disposed or not config.AutoSell or _G.__ArvaneSalePending then return end
+	if disposed or not config.AutoSell or _G.__ArvaneSalePending or _G.__ArvaneFishingMode then return end
 	local previousSecond = math.floor(sellElapsed)
 	sellElapsed += delta
 	if sellElapsed < config.AutoSellInterval then
@@ -1913,7 +2297,7 @@ listen(RunService.Heartbeat, function(delta)
 	displaySellStatus()
 end)
 
-local options = {
+local fishingOptions = {
 	{"Auto Equip Rod", "isEquipRpd", saveConfig},
 	{"Auto Cast", "AutoCast", function(on)
 		if not on and _G.ResetAutoCastState then pcall(_G.ResetAutoCastState) end
@@ -1926,7 +2310,7 @@ local options = {
 		saveConfig()
 	end},
 	{"Auto Perfect Catch", "AutoPerfectCatch", function() saveConfig() end},
-	{"Auto Minigame", "AutoMinigame", function(on)
+	{"Auto Nuke Minigame", "AutoMinigame", function(on)
 		if _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, on) end
 		saveConfig()
 	end},
@@ -1937,10 +2321,1407 @@ local options = {
 	{"Auto Buy Rod", "AutoBuyRod", function() saveConfig() end},
 	{"Break Streak", "BreakStreakEnabled", function() saveConfig() end},
 }
-for i, option in ipairs(options) do
+for i, option in ipairs(fishingOptions) do
 	toggle(fishing, option[1], config, option[2], 44 + (i - 1) * 48, 41, option[3])
 end
 if config.AutoMinigame and _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, true) end
+
+-- Adapted from Modules/Autos.lua. Save choices, never start transactions on login.
+local function setupAutomation()
+	local page = submenus.Main.tabs.Automation.page
+	page.AutomaticCanvasSize = Enum.AutomaticSize.None
+	local controls = rect(page, "Controls", px(0, 0), full)
+	local picker = rect(page, "Picker", px(0, 0), full, C.base)
+	picker.Visible = false
+	local pickerTitle = sectionTitle(picker, "", -144)
+	local filter = configure(Instance.new("TextBox"), picker, {
+		Name = "Filter", Position = px(3, 42), Size = dim(1, -10, 0, 36), BackgroundColor3 = C.card,
+		BorderSizePixel = 0, Text = "", PlaceholderText = "Search options", ClearTextOnFocus = false,
+		TextColor3 = C.text, PlaceholderColor3 = C.muted, Font = medium, TextSize = 13,
+	})
+	round(filter, 8)
+	local list = scrollPage(picker, "Options")
+	list.Position, list.Size, list.Visible = px(0, 86), dim(1, 0, 1, -86), true
+	local showOptions = scrollingChoices(list, 0, false)
+	local emptyOptions = label(list, "No matches", px(6, 0), dim(1, -14, 0, 34), 13, C.muted)
+	local y, active, savedScroll = 0, nil, Vector2.zero
+	local jobs, switches, selectors = {}, {}, {}
+	local function preferences()
+		if type(config.Automation) ~= "table" then config.Automation = {} end
+		return config.Automation
+	end
+	local function path(parent, ...)
+		for i = 1, select("#", ...) do
+			if not parent then return nil end
+			local name = select(i, ...)
+			parent = parent:FindFirstChild(name)
+		end
+		return parent
+	end
+	local function closePicker()
+		active = nil
+		picker.Visible, controls.Visible = false, true
+		page.CanvasSize = px(0, y + 6)
+		page.CanvasPosition = savedScroll
+	end
+	page:GetPropertyChangedSignal("Visible"):Connect(function()
+		if active and not page.Visible then closePicker() end
+	end)
+	local function renderOptions(keep)
+		local spec = active
+		if not spec then return end
+		local query, entries, selected = searchKey(filter.Text), {}, spec.read()
+		local picked = {}
+		if spec.multi then
+			for _, value in ipairs(selected) do picked[value] = true end
+		else
+			picked[selected] = true
+		end
+		for _, opt in ipairs(spec.options) do
+			local text = type(opt) == "table" and opt.text or opt
+			local value = type(opt) == "table" and opt.id or opt
+			if searchKey(text):find(query, 1, true) then
+				table.insert(entries, {
+					name = text, text = (picked[value] and "✓  " or "") .. text,
+					onSelect = function()
+						if active ~= spec then return end
+						if spec.multi then
+							local selection = spec.read()
+							local values = table.clone(selection)
+							local i = table.find(values, value)
+							if i then table.remove(values, i) else table.insert(values, value) end
+							spec.write(values)
+							renderOptions(true)
+						else
+							spec.write(value)
+							closePicker()
+						end
+					end,
+				})
+			end
+		end
+		emptyOptions.Visible = #entries == 0
+		emptyOptions.Text = #spec.options == 0 and "No items available. Refresh your inventory." or "No matches"
+		showOptions(entries, keep)
+	end
+	filter:GetPropertyChangedSignal("Text"):Connect(function() renderOptions(false) end)
+	action(picker, "Done", dim(1, -69, 0, 2), px(62, 34), closePicker)
+	local clear = action(picker, "Clear", dim(1, -137, 0, 2), px(62, 34), function()
+		if active and active.multi then active.write({}); renderOptions(true) end
+	end)
+	local function group(name)
+		local heading = sectionTitle(controls, name)
+		heading.Position = px(3, y)
+		y += 38
+	end
+	local function hint(text)
+		local line = label(controls, text, px(6, y), dim(1, -16, 0, 32), 12, C.muted)
+		line.TextWrapped = true
+		y += 37
+		return line
+	end
+	local function selector(title, key, options, default)
+		local spec = {multi = type(default) == "table"}
+		local b = button(controls, title, px(2, y), dim(1, -8, 0, 49), C.card, 9)
+		y += 55
+		hover(b, C.card, C.hover)
+		label(b, title, px(13, 4), dim(1, -48, 0, 21), 13, C.text)
+		local summary = label(b, "", px(13, 24), dim(1, -48, 0, 19), 12, accent)
+		icon(b, "Chevron", dim(1, -18, 0.5, 0), C.muted)
+		function spec.read()
+			local value = preferences()[key]
+			if type(value) ~= type(default) then return default end
+			return value
+		end
+		function spec.render()
+			local v = spec.read()
+			summary.Text = spec.multi and (#v == 0 and "Choose one or more" or (#v .. " selected")) or v
+		end
+		function spec.write(value)
+			preferences()[key] = value
+			spec.render()
+			saveConfig()
+		end
+		local function open()
+			if active then return end
+			savedScroll = page.CanvasPosition
+			pickerTitle.Text, clear.Visible, filter.Text = title, spec.multi, ""
+			controls.Visible, picker.Visible = false, true
+			page.CanvasPosition, page.CanvasSize = Vector2.zero, px(0, 0)
+			active = spec
+			spec.options = {}
+			if type(options) == "function" then
+				emptyOptions.Text, emptyOptions.Visible = "Reading inventory...", true
+				showOptions({})
+				local ok, data = pcall(options)
+				if active ~= spec or disposed then return end
+				spec.options = ok and data or {}
+			else
+				spec.options = options
+			end
+			renderOptions(false)
+		end
+		b.Activated:Connect(open)
+		selectors[key] = spec
+		spec.render()
+		return spec.read, open
+	end
+	local function command(text, fn)
+		action(controls, text, px(2, y), dim(1, -8, 0, 38), fn)
+		y += 46
+	end
+	-- Each run owns its waits and cleanup. Old callbacks cannot resume a restarted job.
+	local function stop(job, message, bad)
+		local run = job.run
+		job.run, switches[job.key] = nil, false
+		if run and job.lock then
+			_G.__ArvaneFishingMode = nil
+			if not disposed then displaySellStatus() end
+		end
+		if run and run.finish then pcall(run.finish) end
+		if disposed then return end
+		if job.render then job.render() end
+		job.status.Text = message or job.help
+		job.status.TextColor3 = bad and C.red or C.muted
+	end
+	local function start(job)
+		if disposed or job.run then return end
+		if job.lock then
+			for _, other in pairs(jobs) do
+				if other.run and other.lock == job.lock then
+					stop(job, "Turn off " .. other.title .. " first.", true)
+					return
+				end
+			end
+		end
+		local run = {}
+		job.run = run
+		function run.mode(mode)
+			if job.run == run and not disposed then
+				_G.__ArvaneFishingMode = mode
+				displaySellStatus()
+			end
+		end
+		if job.lock then run.mode("tools") end
+		function run.check()
+			if disposed or job.run ~= run then error("Cancelled", 0) end
+		end
+		function run.wait(t)
+			task.wait(t)
+			run.check()
+		end
+		function run.say(text)
+			run.check()
+			job.status.Text, job.status.TextColor3 = text, accent
+		end
+		run.say("Starting...")
+		task.spawn(function()
+			local ok, result = pcall(function()
+				run.check()
+				return job.work(run)
+			end)
+			if job.run == run and not disposed then
+				if not ok then
+					warn("[Arvane] " .. job.title, result)
+					stop(job, "Stopped. Check Output for details.", true)
+				else
+					stop(job, result or "Finished.")
+				end
+			end
+		end)
+	end
+	local function job(key, title, help, work, lock, once)
+		local item = {key = key, title = title, help = help, work = work, lock = lock, run = nil}
+		jobs[key] = item
+		if once then
+			command(title, function()
+				if item.run then stop(item, "Cancelled.") else start(item) end
+			end)
+		else
+			item.render = toggle(controls, title, switches, key, y, 42, function(on)
+				if on then start(item) else stop(item) end
+			end)
+			y += 45
+		end
+		item.status = hint(help)
+	end
+	local function stopAll()
+		for _, item in pairs(jobs) do if item.run then stop(item) end end
+	end
+	gui.Destroying:Connect(stopAll)
+	listen(player.CharacterRemoving, stopAll)
+	table.insert(syncRefreshers, function()
+		stopAll()
+		if active then closePicker() end
+		for _, spec in pairs(selectors) do spec.render() end
+	end)
+	local namefish = {
+		"Aaurora Trout", "Abyss Dart", "Abyss Flicker", "Abyss Snapper", "Abyssacuda", "Abyssal Bearded Seadevil",
+		"Abyssal Devourer", "Abyssal Goliath", "Abyssal King", "Abyssal Maw", "Abyssborn Monstrosity", "Acanthodii",
+		"Akkorokamui", "Algae Lurker", "Alligator", "Alligator Gar", "Amberjack", "Amblypterus",
+		"Amethyst", "Anchovy", "Ancient Algae", "Ancient Depth Serpent", "Ancient Eel", "Ancient Fragment",
+		"Ancient Kraken", "Ancient Lobster", "Ancient Megalodon", "Ancient Orca", "Ancient Serpent Skull", "Ancient Serpent Spine",
+		"Ancient Wood", "Angelfish", "Anglerfish", "Anglers Lantern", "Anomalocaris", "Apex Leviathan",
+		"Aqua Scribe", "Arapaima", "Arctic Char", "Ashcloud Archerfish", "Ashscale Minnow", "Atlantean Alchemist",
+		"Atlantean Anchovy", "Atlantean Guardian", "Atlantean Sardine", "Aurora Pearl", "Axolotl", "Azure Prowler",
+		"Azure Studfish", "Azureback Haddock School", "Baby Bloop Fish", "Baby Pond Emperor", "Bait Crate", "Banana",
+		"Banditfish", "Barbed Shark", "Barracuda", "Barracuda's Spine", "Barreleye Fish", "Basalt",
+		"Basalt Pike", "Basic Present", "Beach Ball Pufferfish", "Beach Crate", "Bearded Toadfish", "Beluga",
+		"Bigfin Squid", "Birgeria", "Black Dragon Fish", "Black Grouper", "Black Iron Bucket", "Black Swallower",
+		"Black Veil Ray", "Blackfish", "Blarney McBreeze", "Blazebelly", "Blisterback Blenny", "Blistered Eel",
+		"Blisterfish", "Blobfish", "Blobfish School", "Bloodscript Eel", "Bloomtail", "Bloop Cosmetic Crate",
+		"Bloop Fish", "Blue Energy Crystal", "Blue Foamtail", "Blue Langanose", "Blue Tang", "Blue Whale",
+		"Bluefin Tuna", "Bluefin Tuna School", "Bluefish", "Bluegem Angelfish", "Bluegill", "Bluehead Wrasse",
+		"Boarfish", "Bog Lantern Goby", "Bogscale", "Bone", "Bone Lanternfish", "Boot",
+		"Boots", "Borealis Snapper", "Bowfin", "Brackscale", "Brainy Smurf", "Breaker Moth",
+		"Bream", "Brickhorse", "Brimstone Angler", "Brine Phantom", "Brine Shrimp", "Buccaneer Barracuda",
+		"Bull Shark", "Burbot", "Burnt Betta", "Butterflyfish", "Candy Cane Carp", "Candy Fish",
+		"Canopy Tetra", "Captain's Goldfish", "Capybass", "Carbon Crate", "Cardinal Studfish", "Carp",
+		"Carrot Eel", "Carrot Goldfish", "Carrot Minnow", "Carrot Pufferfish", "Carrot Salmon", "Carrot Shark",
+		"Carrot Snapper", "Carrot Turtle", "Catfish", "Celestial Koi", "Charybdis", "Chasm Leech",
+		"Chillback Whitefish", "Chillfin Chimaera", "Chillfin Herring", "Chillshadow Chub", "Chinfish", "Chinook Salmon",
+		"Chronos Deep Swimmer", "Chub", "Cinder Carp", "Cinder Dart", "Cladoselache", "Clam",
+		"Claw Gill", "Clown Brickfish", "Clowned Triggerfish", "Clownfish", "Cluckfin", "Clumsy Smurf",
+		"Cobalt Angelfish", "Cobia", "Cockatoo Squid", "Coconut", "Cod", "Coelacath",
+		"Coin Piranha", "Coin Squid", "Coin Triggerfish", "Colossal Carp", "Colossal Saccopharynx", "Colossal Squid",
+		"Column Crawler", "Common Crate", "Coney Grouper", "Confetti Shark", "Cookie", "Cookiecutter Shark",
+		"Coral Chromis", "Coral Emperor", "Coral Geode", "Coral Guard", "Coralwing Guppy School", "Corsair Grouper",
+		"Cosmic Relic", "Countdown Perch", "Crab", "Crab Stud", "Cragscale", "Crawling Angler",
+		"Crescent Madtom", "Crestscale", "Crocokoi", "Crown Bass", "Crowned Anglerfish", "Crowned Royal Gramma",
+		"Cryo Coelacanth", "Cryoskin", "Crystal Carp", "Crystal Chorus", "Crystal Corydoras", "Crystal Frilled Shark",
+		"Crystal Lobster", "Crystal Wrasse", "Crystallized Seadragon", "Cursed Eel", "Cursed Thread", "Cutlass Fish",
+		"Cyclone Mako", "Cyclone Scorpionfish", "Dasyatis", "Deep Behemoth", "Deep Crownfish", "Deep Emperor",
+		"Deep Freeze Devilfish", "Deep One", "Deep Pearl", "Deep Sea Fragment", "Deep-sea Dragonfish", "Deep-sea Hatchetfish",
+		"Deeplight Footballfish", "Depth Drifter", "Depth Lurker", "Depth Octopus", "Destroyed Fossil", "Diamond Discus",
+		"Diplomystus", "Diplurus", "DJ Spinopus", "Doctorfish Tang", "Dogefin", "Dolphin",
+		"Doubloon", "Dreaming Aberration", "Drift Claw", "Driftfin", "Drifting Gildfin", "Driftwood",
+		"Duckfin Tuna", "Dumbo Octopus", "Dunkleosteus", "Duskwave Herring School", "Dweller Catfish", "Earth Fragment",
+		"Echo Fisher", "Edestus", "Eecho Koi", "Eel", "Eldritch Horror", "Eldritch Spineback",
+		"Ember Catfish", "Ember Perch", "Ember Snapper", "Embertail Eel", "Emberwing", "Emerald Angelfish",
+		"Emerald Elephantnose", "Emperor Jellyfish", "Enchant Relic", "Eternal Frostwhale", "Exalted Relic", "Eyefestation",
+		"Fangborn Gar", "Fangtooth", "Festive Bait Crate", "Firecrest", "Fish Barrel", "Flamangler",
+		"Flamekissed Hawkfish", "Flashlight", "Floppy", "Flounder", "Flying Fish", "Foamrunner",
+		"Fogstripe", "Forsaken Algae", "Fossil Fan", "Four Eyes Fish", "Frank", "Freezing Shroom",
+		"French Grunt", "Fridge", "Friend Fish", "Frigid Antlers", "Frigid Crab", "Frigid Mammoth Tusk",
+		"Frigid Shrimp", "Frigid Taco", "Frilled Shark", "Frost Minnow", "Frost Ray", "Frostbite Flounder",
+		"Frostjaw Cod", "Frostling Goby", "Frostscale Fangtooth", "Frozen Fangfish", "Frozen Leviathan", "Frozen Pike",
+		"Frozen Walnut", "Fungal Cluster", "Furnace Leaper", "Gale Snapper", "Galleon Goliath", "Gazerfish",
+		"Gem Anchovy", "Gem Blobfish", "Gem Dolphin", "Gem Eel", "Gem Marlin", "Gem Salmon",
+		"Gemscale Mandarinfish", "Gemstone Whale Shark", "Ghost", "Ghoul", "Ghoulfish", "Giant Lamprey",
+		"Giant Manta", "Giant Moray", "Giant Seadevil", "Gilded Pearl", "Gillicus", "Gingerbread Fish",
+		"Ginsu Shark", "Glacial Fragment", "Glacial Sturgeon", "Glacier Glowfish", "Glacier Pike", "Glacier Swordfish",
+		"Glacierfish", "Glade Lurker", "Glass Diamond", "Glass of Milk", "Glassfish", "Glimmer Guppy",
+		"Gloamfin Gar", "Globe Jellyfish", "Gloombiter", "Glow Brick", "Glowfin Skipper", "Goblin Shark",
+		"Goldband Butterflyfish", "Goldbrick", "Golden Coin", "Golden Dorado", "Golden Nessie", "Golden Scylla",
+		"Golden Sea Pearl", "Golden Seahorse", "Golden Smallmouth Bass", "Goldfin Octopus", "Goldfish", "Gorgon Grouper",
+		"Grand Reef Guardian", "Grayling", "Great Barracuda", "Great Goldcursed Shark", "Great Hammerhead Shark", "Great White Shark",
+		"Green Energy Crystal", "Grey Carp", "Grouchy Smurf", "Gudgeon", "Gulf Toadfish", "Gust Tail",
+		"Haddock", "Halibut", "Hallucigenia", "Handfish", "Harbinger Koi", "Hefty",
+		"Helicoprion", "Helios Ray", "Hellfire Haddock", "Hellmaw Eel", "Herring", "Hexeye Snapper",
+		"Hidden Filefish", "Hidden Pipefish", "Hogchoker", "Hollow Flake Catfish", "Hollow Gazer", "Hollow Snapper",
+		"Hollowfin", "Hollyscale Trout", "Horizon Tetra", "Horseshoe Crab", "Hourglass Bass", "Hydra Haddock",
+		"Hyneria", "Ice", "Ice Anchovy", "Ice Eel", "Ice Jellyfish", "Ice Octopus",
+		"Icebeard Shark", "Iceberg Isopod", "Icebreaker Haddock", "Iced Perch", "Icefang Barracuda", "Icicle",
+		"Icy Carp", "Icy Daggerfish", "Icy Goldfish", "Icy Salmon", "Icy Tuna", "Icy Walleye",
+		"Idolfish", "Infant Giant Seadevil", "Infernal Halibut School", "Infernal Iguanafish", "Inferno Chaser", "Inferno Hide",
+		"Inferno Wood", "Islandhopper Butterflyfish", "Isonade", "Jellystud", "Jungle Phantom", "Jurassic Helicoprion",
+		"Jurassic Mosasaurus", "Keepers Guardian", "Ken", "King Jellyfish", "King Oyster", "Kittyfish",
+		"Knifefish", "Krabbit", "Kraken Koi", "Kraken's Herald", "Lagoon Dart", "Lagoon Lobster",
+		"Langoustine", "Lantern Snapper", "Lapis Lazuli", "Lapisjack", "Largemouth Bass", "Lava Bream",
+		"Lava Lamprey", "Leedsichthys", "Lepidotes", "Leviathan Bass", "Leviathan Humpback Anglerfish", "Lifeguard Whistle",
+		"Lightning Minnow", "Lightning Pike", "Lingcod", "Lobster", "Lobster King", "Log",
+		"Long Pike", "Longtail Bass", "Lovestorm Eel", "Lovestorm Eel Supercharged", "Luminescent Minnow", "Lumpclinger",
+		"Lunar Monkfish", "Lurkerfish", "Lurking Crescent Pike", "Lusca", "Mackerel", "Maelstorm Shark",
+		"Mage Marlin", "Magician Narwhal", "Magma Leviathan", "Magma Pike", "Magma Tang", "Mahi Mahi",
+		"Mained Lionfish", "Mama Poot", "Manatee", "Mandarinfish", "Mango", "Mango Smoothie",
+		"Mango Whale", "Manta Ray", "Marble Maiden", "Marsh Gar", "Massive Marlin", "Mauve Pearl",
+		"Meg's Fang", "Meg's Spine", "Megalodon", "Message in a Bottle", "Midnight Axolotl", "Minnow",
+		"Minnowse", "Mirage Toadfish", "Moby", "Molten Banshee", "Molten Minnow", "Molten Moray",
+		"Molten Ripple", "Moltenstripe", "Moon Arctic Char", "Moon Idol", "Moon Idol Sea 1", "Moon Idol Sea 2",
+		"Moon Wood", "Moonfish", "Moonridge Catfish", "Moonstone", "Moonveil Killifish", "Moonveil Salmon School",
+		"Mosaic Swimmer", "Mosasaurus", "Mosslurker", "Moxie", "Mullet", "Murkdrifter",
+		"Murkfin", "Murkslither", "Mushgrove Algae", "Mushgrove Crab", "Musical Crab", "Mussel",
+		"Mustard", "Mustard Hat", "Mutated Crystal Shrimp", "Mutated Shark", "Mythic Fish", "Napoleonfish",
+		"Narwhal", "Nautilus", "Neptune's Nibbler", "Nessie", "Nessie's Spine", "Net Wolffish",
+		"Night Shrimp", "No Name", "Northstar Serpent", "Nurse Shark", "O'Mango Goldgrin", "Oak Stripetail",
+		"Oarfish", "Obsidian Koi", "Obsidian Salmon", "Obsidian Swordfish", "Ocean Triggerfish", "Octophant",
+		"Olm", "Olmdeer", "Onychodus", "Ooreochima", "Opal", "Opalescent Catfish",
+		"Oracle Minnow", "Oracle's Eye", "Orca", "Orcanda", "Ornament Fish", "Oyster",
+		"Oyster toadfish", "Palaeoniscum", "Pale Ghost Lumpfish", "Pale Tang", "Papa Smurf", "Parktail Spinesnapper",
+		"Parrotfish", "Pearl", "Pelican Eel", "Penguin", "Pengwhal", "Perch",
+		"Phanerorhynchus", "Phantom Brine", "Phantom Koi", "Phantom Megalodon", "Phantom Ray", "Philosopher's Fish",
+		"Piglet Pike", "Pike", "Pine Zephyrfish", "Piranha", "Piranhamunk", "Plumrick O'Luck",
+		"Polar Alligator", "Polar Prowler", "Pollock", "Poltergeist", "Pond Emperor", "Popsicle",
+		"Porcufish", "Porgy", "Poseidon's Perch", "Prawn", "Primordial Levi", "Prismatic Parrotfish",
+		"Profane Ray", "Psychedelic Frogfish", "Pufferfish", "Pufferflute", "Pufferling School", "Pumpkinseed",
+		"Pupfish", "Pyre Fang", "Pyrite Pufferfish", "Pyro Pike", "Pyrogrub", "Quality Bait Crate",
+		"Quartzfin Queenfish", "Queen Angelfish", "Rabbitfish", "Racuda", "Radiant Triplewart Seadevil", "Rainbow Grouper",
+		"Red Drum", "Red Energy Crystal", "Red Snapper", "Red Tang", "Redeye Bass", "Redwood Duskray",
+		"Reed Striker", "Reef Goby", "Reef Minnow", "Reef Parrotfish", "Reefdart", "Reefrunner Snapper",
+		"Relic Dart", "Resin", "Rhizodus", "Ribbon Eel", "Ringle", "Ripple Spine",
+		"Rock", "Rock Gunnel", "Rock Hind", "Rock Lobster", "RocketFuel", "Rockstar Hermit Crab",
+		"Rose Pearl", "Roslit Ray Lobster", "Rotfin Eel", "Rotjaw", "Rowdy McCharm", "Royal Tigerfish",
+		"Rubber Ducky", "Ruby", "Ruby Lionfish", "Ruby Rasbora", "Sailfish", "Salmon",
+		"Salmoose", "Sand Castle", "Sand Dollar", "Sandslasher", "Santa Pufferfish", "Santa Salmon",
+		"Sapphire Stargazer", "Sarcastic Fringehead", "Sardine", "Sardines School", "Sawfish", "Scalding Swordfish",
+		"Scallop", "Scalloped Hammerhead", "Scalloped Spiny Lobster", "Scooty Salmon", "Scorchray", "Scrap Metal",
+		"Scrawled Filefish", "Screaming Fluke", "Scurvy Sailfish", "Scylla", "Sea Bass", "Sea Leviathan",
+		"Sea Mine", "Sea Pickle", "Sea Snake", "Sea Sponge", "Sea Turtle", "Sea Urchin",
+		"Seacow", "Searfin", "Seaspawn Shrimp School", "Seaweed", "Second Sea Lobster", "Sergeant Major",
+		"Serpent Surgeonfish", "Shadowfang Snapper", "Shark Fang", "Shell", "Shellphone", "Shimmering Silverside",
+		"Shipwreck Barracuda", "Shiver Swarmfish School", "Shiverfin Haddock", "Shortfin Mako Shark", "Shrimp", "Shrimpanzee",
+		"Silver Scuttler", "Singularity", "Siren Sculpin", "Siren Sheep", "Siren Singer", "Siren’s Guppy",
+		"Skelefish", "Skipjack Tuna", "Slain Maw", "Slate Tuna", "Slenderfish", "Slipper Lobster",
+		"Slurpfloth", "Small Spine Chimera", "Smallmouth Bass", "Smogfish", "Smolderfang", "Smoldering Stingray",
+		"Smooth toadfish", "Snakehead", "Snipefish", "Snook", "Snowback Char", "Snowcap Algae",
+		"Snowcap Lobster", "Snowfish", "Snowflake", "Snowflake Flounder", "Snowflake Smelt", "Snowgill Dace",
+		"Snowman", "Sockeye Salmon", "Solar Fragment", "Song of the Deep", "Spadefish", "Sparkfin Tetra",
+		"Spectral Serpent", "Speed Core", "Spider Crab", "Spiderfish", "Spine Blade", "Spine Bone",
+		"Spined Fin", "Spiny Sunstone Lobster", "Splendid toadfish", "Split Eye Snapper", "Spotted Moray Eel", "Sprayfin",
+		"Squid", "Squirrelfish", "Squirrelray", "Stalactite", "Starbellied Wolf Fish", "Starfish",
+		"Starlit Weaver", "Static Ray", "Stingray", "Stoplight Parrotfish", "Storm Eel", "Storm Skipper",
+		"Stormcloud Angelfish", "String", "Stringed Grouper", "Stud Koi", "Stud Shark", "Stud Turtle",
+		"Studling Crab", "Studolodon", "Studphin", "Studster", "Sturgeon", "Subzero Stargazer",
+		"Suckermouth Catfish", "Sulfur Snapper", "Sunfish", "Sunflare Tetra", "Sunglasses", "Sunken Silverscale",
+		"Sunny O'Coin", "Sunray Sunscale", "Sunscreen Bottle", "Sunsquid", "Supreme Present", "Surfboard Ray",
+		"Surge Pike", "Swamp Bass", "Swamp Scallop", "Swampjaw", "Sweetfish", "Swordfish",
+		"Tarnished Moongill", "Tartaruga", "Telescopefish", "Tempest Ray", "Temple Drifter", "Temple Perch",
+		"Tentabrick", "Tentacle Eel", "Tentacled Horror", "Terrapin Lobster", "The Depths Key", "The Kraken",
+		"The Whispering One", "Thornfish", "Three-eyed Fish", "Thunder Bass", "Thunder Serpet", "Tidal Pike",
+		"Tidallow", "Tide Fang", "Tidepopper", "Tiki Mask", "Tilefish", "Tire",
+		"Titan Tuna", "Titanfang Grouper", "Titanic Black Seadevil", "Titanic Sturgeon", "Toilet Fish", "Treble Bass",
+		"Trevally", "Tripod Fish", "Triton's Herald", "Tropical Bait Crate", "Tropicspike", "Trout",
+		"Trumpetfish", "Tumor Pike", "Turkey", "Twilight Eel", "Twilight Glowfish", "Twilight Tentaclefish",
+		"Typhoon Tailfin", "Typhoon Tuna", "Umbral Shark", "Unique Present", "Vanity", "Veilborn Parasite",
+		"Veinfin Tetra School", "Veinspawn", "Velvet Belly Lanternshark", "Verdant Mirage", "Vinefish", "Void Angler",
+		"Void Emperor", "Void Wood", "Voidfin Mahi", "Voidglow Ghostfish", "Voidscale Guppy", "Volcanic Geode",
+		"Volcanic Prowler", "Voltfin Carp", "Voltfish", "Vortex Barracuda", "Vortex Ray", "Walleye",
+		"Warty Angler", "Warty Frogfish", "Watching Glowfin", "Wave Piercer", "Western Rock Lobster", "Whale Shark",
+		"Whiptail Catfish", "Whirlpool Marlin", "Whisker Bill", "Whisper Eel", "White Bass", "White Perch",
+		"White Sturgeon", "Wiifish", "Wraithfin", "Wretched Guppy", "X-ray Tetra", "Xiphactinus",
+		"Yellow Boxfish", "Yellow Energy Crystal", "Yellow Studfish", "Yellowfin Tuna", "Zebrafishlet", "Zeus' Herald",
+		"Zombiefish",
+	}
+	local appraiseOptions = {
+		"Mourned", "Fallen", "Coral", "Sweet", "Spooky", "Frightful",
+		"Vined", "Poisoned", "Shrouded", "Spirit", "Beachy", "Popsicle",
+		"Summer", "Mythical", "Greedy", "Abyssal", "Fossilized", "Lunar",
+		"Midas", "Sparkling", "Shiny", "Glossy", "Silver", "Mosaic",
+		"Hexed", "Electric", "Crimson", "Festive", "Jolly", "Scorched",
+		"Darkened", "Translucent", "Frozen", "Negative", "Albino", "Amber",
+		"Big", "Giant",
+	}
+	local enchanList = {
+		"Frightful", "Blessed Song", "Sea King", "Swift", "Long", "Ghastly",
+		"Lucky", "Divine", "Mutated", "Unbreakable", "Steady", "Blessed",
+		"Wormhole", "Resilient", "Controlled", "Storming", "Scrapper", "Breezed",
+		"Insight", "Clever", "Noir", "Hasty", "Quality", "Abyssal",
+		"Herculean", "Mystical", "Quantum", "Invincible", "Piercing", "Anomalous",
+		"Sea Overlord", "Immortal", "Flashline", "Scavenger", "Chaotic", "Blood Reckoning",
+		"Chronos", "Momentum", "Overclocked", "Tenacity", "Tryhard", "Wise",
+		"Cryogenic", "Sea Prince", "Glittered",
+	}
+	local totemOptions = {
+		"Sundial Totem", "Clearcast Totem", "Tempest Totem", "Windset Totem", "Smokescreen Totem", "Meteor Totem",
+		"Avalanche Totem", "Eclipse Totem", "Blizzard Totem", "Aurora Totem", "Zeus Storm Totem", "Poseidon Wrath Totem",
+		"Blue Moon Totem", "Shiny Totem", "Sparkling Totem", "Mutation Totem", "Starfall Totem", "Rainbow Totem",
+		"Megalodon Hunt Totem", "Kraken Hunt Totem", "Colossal Dragon Hunt Totem", "Scylla Hunt Totem", "Dripstone Collapse Totem",
+	}
+	-- Fallback route from https://cohenembleton73-cloud.github.io/tidebook/wiki/totems.html
+	local auroraCoordinates = {
+		{-1813, -137, -3281},
+		{-1836, -103, -3321},
+		{-1716, -100, -3392},
+		{-950, -232, -2751},
+		{-1155, -329, -4366},
+		{-1161, -345, -4922},
+		{-934, -361, -4771},
+		{-5120, 158, -1629},
+		{-5502, 153, -1962},
+		{-5219, 158, -1511},
+		{-4508, -699, -2027},
+		{15, 136, 1933},
+		{4376, -2009, -4728},
+		{4453, -2710, -4600},
+		{4376, -2706, -4749},
+		{-4061, -561, 1529},
+		{-3552, -550, 924},
+		{-4231, -627, 2664},
+		{-3952, -673, 2421},
+		{-5018, -589, 1762},
+		{-9068, -2346, 1050},
+		{-8972, -2272, 150},
+		{-8560, -2881, 847},
+		{-8780, -2838, 786},
+		{-9084, -2799, 860},
+		{-8635, -3091, 504},
+		{-8905, -3171, 464},
+		{-7638, -4242, 426},
+		{-8406, -4250, 148},
+		{-8279, -4252, 596},
+		{-8699, -4196, -521},
+		{-8685, -4243, -313},
+		{-8862, -4303, -892},
+		{-8904, -4300, -874},
+		{-2885, 142, -2258},
+		{-2819, -286, -2431},
+		{-2437, -267, -2557},
+		{-2584, -309, -3109},
+		{-2570, -310, -2928},
+		{-1934, -302, -3349},
+		{-1885, 354, 198},
+		{-3393, -1974, 3887},
+		{-2941, -1954, 4252},
+		{-4418, -11167, 1595},
+		{-106, -566, 1578},
+		{-87, -724, 1154},
+		{908, -620, 616},
+		{1007, -596, 1212},
+		{1357, -614, 2357},
+		{6026, 258, 589},
+		{5944, 154, 453},
+		{-3105, -756, 1667},
+		{-3222, -768, 1866},
+		{3038, -1102, 431},
+		{4630, -1083, 835},
+		{4311, -1086, 1045},
+		{2999, -1126, 2046},
+		{2383, -1011, 747},
+		{20260, 273, 5596},
+		{19862, 424, 5390},
+		{20016, 900, 5675},
+		{20067, 1226, 5413},
+		{21236, 617, 3561},
+		{21779, 133, 3909.5},
+		{-711, -864, -9},
+		{-790, -812, -316},
+		{-265, -897, -99},
+		{1523, -802, -238},
+		{790, -716, -14},
+		{567, 281, -2121},
+		{285, 211, -2233},
+		{-2796, 208, 1542},
+		{2884, 136, 2705},
+		{2794, 89, 2498},
+		{1821, -324, -2440},
+	}
+
+	local function root(): BasePart?
+		return characterRoot(player.Character)
+	end
+	local function held()
+		return player.Character and player.Character:FindFirstChildOfClass("Tool")
+	end
+	local function toolId(tool)
+		local link = path(tool, "link")
+		return link and link.Value
+	end
+	local function tools()
+		local result = {}
+		local item = held()
+		if item then table.insert(result, item) end
+		local backpack = player:FindFirstChild("Backpack")
+		if backpack then
+			for _, child in ipairs(backpack:GetChildren()) do
+				if child:IsA("Tool") then table.insert(result, child) end
+			end
+		end
+		return result
+	end
+	local function equip(run, tool)
+		run.check()
+		if not tool or not tool.Parent or not player.Character then return false end
+		if tool == held() then return true end
+		local human = player.Character:FindFirstChildOfClass("Humanoid")
+		if not human or human.Health <= 0 then return false end
+		human:EquipTool(tool)
+		run.wait(0.25)
+		return held() == tool
+	end
+	local function stats()
+		return path(workspace, "PlayerStats", player.Name, "T", player.Name)
+	end
+	local controllers = {}
+	local function dataIndex(key)
+		local controller = controllers[key]
+		if not controller then
+			local client = ReplicatedStorage:FindFirstChild("client")
+			local legacy = path(client, "legacyControllers", "DataController")
+			local current = path(client, "controllers", "DataController")
+			local source = (key == "quests" and current) or legacy or current
+			if not source then return nil end
+			controller = require(source)
+			controllers[key] = controller
+		end
+		local rep = key == "Inventory" and controller.InventoryReplicator or nil
+		if key == "quests" then rep = controller.PlayerDataReplicator end
+		if rep then return rep:Index({key}) end
+		if controller.fetch then return controller.fetch(key) end
+		if controller.Get then return controller:Get(key) end
+		return nil
+	end
+	local function data(key)
+		local ok, result = pcall(dataIndex, key)
+		if ok and type(result) == "table" then return result end
+		return nil
+	end
+	local function net(name)
+		return path(ReplicatedStorage, "packages", "Net", name)
+	end
+	local function send(run, remote, ...)
+		run.check()
+		if not remote then return false end
+		if remote:IsA("RemoteEvent") then
+			remote:FireServer(...)
+			return true
+		end
+		if remote:IsA("RemoteFunction") then
+			local result = remote:InvokeServer(...)
+			run.check()
+			if type(result) == "table" and result.success == false then return false end
+			return result ~= false, result
+		end
+		return false
+	end
+	local function move(run, cf)
+		run.check()
+		local part = root()
+		if not part then return false end
+		part.AssemblyLinearVelocity = Vector3.zero
+		part.CFrame = cf
+		run.wait(0.8)
+		return part == root()
+	end
+	local function returnAfter(run)
+		local part = root()
+		if not part then return false end
+		local origin = part.CFrame
+		run.finish = function()
+			if root() == part then part.CFrame = origin end
+		end
+		return true
+	end
+	local function prompt(run, object)
+		local p = object and object:FindFirstChildWhichIsA("ProximityPrompt", true)
+		local part = root()
+		if not p or not p.Enabled or not part then return false end
+		local parent = p.Parent
+		if not parent then return false end
+		local point = parent:IsA("Attachment") and parent.WorldPosition or parent:GetPivot().Position
+		if (part.Position - point).Magnitude > p.MaxActivationDistance then return false end
+		run.check()
+		p:InputHoldBegin()
+		if p.HoldDuration > 0 then task.wait(p.HoldDuration) end
+		p:InputHoldEnd()
+		run.check()
+		return true
+	end
+	local function nearestNPC(name)
+		local npcs = path(workspace, "world", "npcs")
+		local part = root()
+		if not npcs or not part then return nil end
+		local nearest, distance = nil, math.huge
+		for _, model in ipairs(npcs:GetDescendants()) do
+			if model:IsA("Model") and (searchKey(model.Name) == searchKey(name) or model:GetAttribute("NpcType") == name) then
+				local d = (model:GetPivot().Position - part.Position).Magnitude
+				if d < distance then nearest, distance = model, d end
+			end
+		end
+		return nearest
+	end
+	local function visit(run, name, location)
+		for _, choice in pairs(choices) do
+			if choice.category == "NPC" and choice.name == name and (not location or choice.location == location) then
+				local point = choice.xyz
+				if not move(run, CFrame.new(point[1], point[2] + 1, point[3] + 3)) then return nil end
+				local npc = nearestNPC(name)
+				local part = root()
+				if npc and part and (npc:GetPivot().Position - part.Position).Magnitude <= 30 then
+					if not move(run, npc:GetPivot() * CFrame.new(0, 1, -3)) then return nil end
+					return npc
+				end
+				return nil
+			end
+		end
+		return nil
+	end
+	local knownFish = {}
+	for _, name in ipairs(namefish) do knownFish[name] = true end
+	local function isFish(item)
+		return type(item) == "table" and item.name and (knownFish[item.name] or (item.sub and item.sub.Weight))
+	end
+	setupMiscCleanup(namefish, function(tool)
+		local id = toolId(tool)
+		if id == nil then return false end
+		local inventory = data("Inventory")
+		if not inventory then return false end
+		local item = inventory[id] or inventory[tostring(id)] or inventory[tonumber(id)]
+		return isFish(item) and item.sub and item.sub.Weight ~= nil
+	end)
+
+	group("Automation")
+	hint("Equipment tasks run one at a time. Stop them to resume fishing.")
+	command("Stop All Automation", stopAll)
+	group("Inventory")
+	local favorites = selector("Fish to favorite", "Favorites", namefish, {})
+	job("AutoFavorite", "Auto Favorite", "Favorite matching fish as they enter your backpack.", function(run)
+		local sent = {}
+		if #favorites() == 0 then return "Select fish to favorite first." end
+		local remote = net("RE/Backpack/Favourite")
+		if not remote then return "Favorite action unavailable." end
+		while #favorites() > 0 do
+			local selected, current = {}, {}
+			for _, name in ipairs(favorites()) do selected[name] = true end
+			for _, item in ipairs(tools()) do
+				local id = toolId(item)
+				if id and selected[item.Name] then
+					if not sent[id] then
+						if not send(run, remote, id, true) then return "Favorite request rejected." end
+						run.wait(0.12)
+					end
+					current[id] = true
+				end
+			end
+			sent = current
+			run.say("Watching " .. #favorites() .. " selected fish.")
+			run.wait(1)
+		end
+		return "Select fish to favorite first."
+	end)
+	job("AutoSellOnHeld", "Auto Sell on Held", "Sells the held fish only. Skips favorites and Shady items.", function(run)
+		while true do
+			local tool = held()
+			local id = toolId(tool)
+			if config.AutoSell or _G.__ArvaneSalePending then return "Turn off Auto Sell in Fishing first." end
+			if id then
+				local inventory = data("Inventory")
+				local item = inventory and inventory[id]
+				local sub = item and item.sub or {}
+				local mutation = tostring(sub.Mutation or ""):lower()
+				if not isFish(item) or not (sub.Weight or item.type == "Fish") then
+					run.say("Hold a fish with inventory data.")
+				elseif item.favorite or item.favourite or item.Favorite or item.Favourite or sub.Favorite or sub.Favourite
+					or item.favorited or item.favourited or sub.Favorited or sub.Favourited
+					or table.find(favorites(), item.name) or mutation:find("shady") or mutation:find("sludge") then
+					run.say("Skipped protected fish.")
+				else
+					local npc = nearestNPC("Marc Merchant")
+					local idle = path(npc, "description", "idle")
+					if not idle then return "Marc Merchant unavailable." end
+					if held() ~= tool or toolId(tool) ~= id then return "Held fish changed." end
+					local ok = send(run, path(ReplicatedStorage, "events", "Sell"), {npc = npc, idle = idle, voice = 12})
+					if not ok then return "Held sale unavailable or rejected." end
+					run.wait(1)
+					local after = data("Inventory")
+					if not after or after[id] then return "Sale unconfirmed. Check your inventory." end
+					run.say("Removed from inventory · " .. tool.Name)
+				end
+			else
+				run.say("Waiting for a held fish.")
+			end
+			run.wait(0.8)
+		end
+	end, "equipment")
+	job("AutoOpenBait", "Auto Open Bait", "Opens bait crates. Confirm quantities in the game.", function(run)
+		local last, count, repeats
+		while true do
+			local crate
+			for _, item in ipairs(tools()) do
+				local n = item.Name:lower()
+				if n:find("bait") and (n:find("crate") or n:find("box") or n:find("pack")) then crate = item; break end
+			end
+			if not crate then return "No bait crates available." end
+			local inventory = data("Inventory")
+			local entry = inventory and inventory[toolId(crate)]
+			local stack = entry and entry.sub and entry.sub.Stack
+			repeats = last == crate and count == stack and repeats + 1 or 0
+			if repeats >= 2 then return "No change. Check the quantity prompt." end
+			if not equip(run, crate) then return "Could not equip bait crate." end
+			last, count = crate, stack
+			run.say("Opening " .. crate.Name)
+			crate:Activate()
+			run.wait(2)
+		end
+	end, "equipment")
+
+
+	group("Fish appraisal")
+	local mutations = selector("Target mutations", "Mutations", appraiseOptions, {})
+	local appraiser = selector("Appraiser location", "Appraiser", {"Appraiser", "Drowned Appraiser"}, "Appraiser")
+	-- Inventory keys and Tool.link can represent the same ID as a number or a string.
+	local function fishId(tool)
+		local id = toolId(tool)
+		if id ~= nil and id ~= "" then return tostring(id) end
+		return nil
+	end
+	local function fishSnapshot()
+		local inventory = data("Inventory")
+		if not inventory then return nil end
+		-- Keep the old set of IDs even when replication updates the table in place.
+		local snapshot = {}
+		for id, item in pairs(inventory) do snapshot[tostring(id)] = item end
+		return snapshot
+	end
+	local function syncFishSelection(inventory, oldId, newId)
+		local spec = selectors.AppraisalIDs
+		local previous, updated, seen = spec.read(), {}, {}
+		local changed = false
+		for _, raw in ipairs(previous) do
+			local id = tostring(raw)
+			if id == oldId then id = newId end
+			if not seen[id] and (oldId or isFish(inventory[id])) then
+				table.insert(updated, id)
+				seen[id] = true
+			end
+			if raw ~= id then changed = true end
+		end
+		if changed or #updated ~= #previous then spec.write(updated) end
+	end
+	local function fishInventory()
+		local options = {}
+		local snapshot = fishSnapshot()
+		if not snapshot then return options end
+		if next(snapshot) and not jobs.AppraiseHeld.run and not jobs.AppraiseSelected.run then
+			syncFishSelection(snapshot)
+		end
+		local available = {}
+		for _, tool in ipairs(tools()) do
+			local id = fishId(tool)
+			if id then available[id] = true end
+		end
+		for id, item in pairs(snapshot) do
+			if isFish(item) then
+				local sub = item.sub or {}
+				local text = item.name .. (sub.Mutation and (" · " .. sub.Mutation) or "") .. " · " .. id:sub(-6)
+				if not available[id] then text ..= " · Not loaded" end
+				table.insert(options, {text = text, id = id})
+			end
+		end
+		table.sort(options, function(a, b) return a.text < b.text end)
+		return options
+	end
+	local selectedFish, refreshFish = selector("Fish to appraise", "AppraisalIDs", fishInventory, {})
+	command("Refresh Appraise Dropdown", refreshFish)
+	local function matchesMutation(sub)
+		for _, keyword in ipairs(mutations()) do
+			if sub[keyword] == true or searchKey(sub.Mutation or "") == searchKey(keyword) then return true end
+		end
+		return false
+	end
+	local function equipFish(run, id, batch)
+		local attempted
+		for tick = 0, 20 do
+			run.check()
+			local current = held()
+			if fishId(current) == id then return current end
+			if current and not batch and fishId(current) then return nil, "Held item changed. Appraisal stopped." end
+			if tick < 20 and tick % 5 == 0 then
+				local human = player.Character and player.Character:FindFirstChildOfClass("Humanoid")
+				if not human or human.Health <= 0 then return nil, "Character not ready." end
+				for _, tool in ipairs(tools()) do
+					if fishId(tool) == id then
+						attempted = true
+						human:EquipTool(tool)
+						break
+					end
+				end
+			end
+			-- EquipTool may move or replace the instance on a later frame.
+			if tick < 20 then run.wait(0.15) end
+		end
+		if attempted then return nil, "Equip not confirmed. Hold the selected fish and retry." end
+		return nil, "Fish " .. id:sub(-6) .. " not in Backpack. Hold it or refresh the list."
+	end
+	local function selectedForAppraisal(id, batch)
+		if #mutations() == 0 then return false end
+		if not batch then return true end
+		for _, selected in ipairs(selectedFish()) do
+			if tostring(selected) == id then return true end
+		end
+		return false
+	end
+	local function confirmFish(run, id, batch)
+		if not selectedForAppraisal(id, batch) then return nil, "Selection changed." end
+		-- Dialogue may unequip the fish. Don't override a different held fish.
+		return equipFish(run, id, false)
+	end
+	local function appraisalResult(run, id, fish, name, previous, before)
+		-- Wait for both the inventory and the tool to replicate before spending again.
+		for attempt = 1, 20 do
+			run.wait(attempt == 1 and 0.6 or 0.2)
+			local after = fishSnapshot()
+			run.check()
+			if not after then continue end
+			local key = id
+			if not after[id] then
+				-- A re-roll can replace the inventory entry. Never substitute an existing duplicate.
+				local linked = fishId(fish)
+				if linked and not previous[linked] and isFish(after[linked]) and after[linked].name == name then
+					key = linked
+				else
+					local replacement
+					for candidate, item in pairs(after) do
+						if not previous[candidate] and isFish(item) and item.name == name then
+							if replacement then return nil, "Multiple new fish. Refresh and select the right one." end
+							replacement = candidate
+						end
+					end
+					if not replacement then continue end
+					-- A newly created Tool can be returned to the Backpack instead of the character.
+					local found = false
+					for _, tool in ipairs(tools()) do
+						if fishId(tool) == replacement then found = true; break end
+					end
+					if not found then continue end
+					key = replacement
+				end
+			end
+			local item = after[key]
+			if not isFish(item) or item.name ~= name or not item.sub then continue end
+			local sub = item.sub
+			if key ~= id then syncFishSelection(after, id, key) end
+			if key ~= id or matchesMutation(sub) or sub.Mutation ~= before[1] or sub.Weight ~= before[2]
+				or sub.Shiny ~= before[3] or sub.Sparkling ~= before[4] then
+				return key, sub
+			end
+		end
+		return nil, "No confirmed result. Check the fish before retrying."
+	end
+	local function appraise(run, batch)
+		local other = batch and jobs.AppraiseHeld or jobs.AppraiseSelected
+		other.status.Text, other.status.TextColor3 = other.help, C.muted
+		if #mutations() == 0 then return "Select at least one target mutation." end
+		local ids = batch and table.clone(selectedFish()) or {fishId(held())}
+		if #ids == 0 then return batch and "Select inventory fish first." or "Hold a fish first." end
+		local dialog = net("RF/DialogInteract")
+		if not dialog then return "Appraiser dialogue unavailable." end
+		if not returnAfter(run) then return "Waiting for character." end
+		local which = appraiser()
+		local npc
+		for i, raw in ipairs(ids) do
+			local id = tostring(raw)
+			while #mutations() > 0 do
+				if not selectedForAppraisal(id, batch) then return "Selection changed." end
+				local inv = fishSnapshot()
+				run.check()
+				if not inv then return "Inventory data unavailable. Try again shortly." end
+				local item = inv[id]
+				if not isFish(item) then return "Fish missing. Refresh your selection." end
+				local sub = item.sub or {}
+				if matchesMutation(sub) then break end
+				run.say("Equipping " .. item.name .. " · " .. id:sub(-6))
+				local fish, reason = equipFish(run, id, batch)
+				if not fish then return reason end
+				run.say(("Appraising %d/%d · %s"):format(i, #ids, item.name))
+				if not npc then npc = visit(run, which) end
+				if not npc or not prompt(run, npc) then return "Appraiser prompt unavailable." end
+				run.wait(1)
+				fish, reason = confirmFish(run, id, batch)
+				if not fish then return reason end
+				if not send(run, dialog, 1, 1) then return "Dialogue rejected." end
+				run.wait(0.3)
+				fish, reason = confirmFish(run, id, batch)
+				if not fish then return reason end
+				inv = fishSnapshot()
+				run.check()
+				if not inv or not isFish(inv[id]) or inv[id].name ~= item.name then return "Fish no longer available." end
+				fish = held()
+				if fishId(fish) ~= id or not selectedForAppraisal(id, batch) then return "Selection changed." end
+				sub = inv[id].sub or {}
+				if matchesMutation(sub) then break end
+				local before = {sub.Mutation, sub.Weight, sub.Shiny, sub.Sparkling}
+				if not send(run, dialog, which == "Drowned Appraiser" and 6 or 3, 1) then return "Appraisal rejected." end
+				local nextId, nextSub = appraisalResult(run, id, fish, item.name, inv, before)
+				if not nextId then return nextSub end
+				id = nextId
+				if matchesMutation(nextSub) then break end
+			end
+			if #mutations() == 0 then return "Select a target mutation." end
+		end
+		return "Target matched for " .. #ids .. " fish."
+	end
+	job("AppraiseHeld", "Auto Appraise on Held", "Rerolls the held fish until a target matches. Costs C$.", function(run)
+		return appraise(run, false)
+	end, "equipment")
+	job("AppraiseSelected", "Auto Appraise All Selected Fish", "Appraises each selected fish. Costs C$ per attempt.", function(run)
+		return appraise(run, true)
+	end, "equipment")
+
+	group("Enchant")
+	local enchants = selector("Target enchants", "Enchants", enchanList, {})
+	local function cycle()
+		local object = path(ReplicatedStorage, "world", "cycle")
+		return object and object.Value
+	end
+	job("AutoEnchant", "Auto Enchant", "Uses the altar at night. Confirm the relic in game.", function(run)
+		local rod = selectedRodName()
+		if not rod then return "Select a rod first." end
+		local atAltar = false
+		while #enchants() > 0 do
+			if selectedRodName() ~= rod then return "Selected rod changed." end
+			local slots = path(playerGui, "hud", "safezone", "equipment", "rods", "scroll", "safezone", rod, "rod", "enchants")
+			if not slots then return "Open the rod menu so enchants can be read." end
+			for _, obj in ipairs(slots:GetChildren()) do
+				if obj:IsA("TextLabel") or obj:IsA("TextButton") then
+					local text = searchKey(obj.Text:gsub("<.->", ""))
+					for _, target in ipairs(enchants()) do
+						if text == searchKey(target) then return "Matched " .. target .. "." end
+					end
+				end
+			end
+			if cycle() ~= "Night" then
+				run.say("Waiting for night.")
+			else
+				if not atAltar then
+					if not returnAfter(run) or not move(run, CFrame.new(1310.5, -799.4, -87.7)) then return "Character not ready." end
+					atAltar = true
+				end
+				if not prompt(run, path(workspace, "world", "interactables", "Enchant Altar")) then return "Altar prompt unavailable." end
+				run.say("Waiting for enchantment. Check the relic prompt.")
+			end
+			run.wait(3)
+		end
+		return "Select a target enchant first."
+	end, "equipment")
+
+	group("Treasure")
+	command("Teleport to Jack Marrow", function()
+		for _, choice in pairs(choices) do
+			if choice.category == "NPC" and choice.name == "Jack Marrow" then choice.onSelect(); break end
+		end
+	end)
+	job("RepairMap", "Repair Map", "Equip and repair treasure maps at Jack Marrow.", function(run)
+		local npc = nearestNPC("Jack Marrow")
+		local repair = path(npc, "treasure", "repairmap")
+		local part = root()
+		if not npc or not repair or not part or (npc:GetPivot().Position - part.Position).Magnitude > 20 then
+			return "Go to Jack Marrow first."
+		end
+		local count = 0
+		for _, tool in ipairs(tools()) do
+			if tool.Name == "Treasure Map" and equip(run, tool) then
+				if not send(run, repair) then return "Repair rejected." end
+				count += 1
+				run.wait(0.5)
+			end
+		end
+		return count > 0 and ("Repair requests sent · " .. count) or "No treasure maps found."
+	end, "equipment", true)
+	job("CollectTreasure", "Collect Treasure", "Visit loaded chests. Tap again to stop.", function(run)
+		local chests = path(workspace, "world", "chests")
+		if not chests or not returnAfter(run) then return "No chests loaded." end
+		local count = 0
+		for _, part in ipairs(chests:GetDescendants()) do
+			if part:IsA("BasePart") and part:FindFirstChild("ChestSetup") then
+				if not move(run, part.CFrame * CFrame.new(0, 2, 2)) then return "Character changed." end
+				if prompt(run, part) then count += 1 end
+				run.say("Chest interactions · " .. count)
+				run.wait(1)
+			end
+		end
+		return "Chest interactions · " .. count
+	end, "equipment", true)
+	local treasureTarget = selector("Treasure mutation", "Treasure", {"Big", "Giant"}, "Big")
+	local function hasTarget(container)
+		if not container then return false end
+		for _, item in ipairs(container:GetChildren()) do
+			local title = item:FindFirstChild("ItemName")
+			if title and title.Text:lower():find(treasureTarget():lower(), 1, true) then return true end
+		end
+		return false
+	end
+	job("AutoTreasureAppraise", "Auto Treasure Appraise", "Runs while the event appraisal service is available.", function(run)
+		local function service(method, request)
+			return net((request and "RF/" or "RE/") .. "EventAppraiseService/" .. method)
+		end
+		local request, begin = service("RequestAppraiseUI"), service("StartAppraise")
+		local selectSlot, take = service("SelectIndex", true), service("TakeNow")
+		if not request or not begin or not selectSlot or not take then return "Treasure appraisal unavailable." end
+		while true do
+			if hasTarget(path(playerGui, "backpack", "hotbar")) or hasTarget(path(playerGui, "backpack", "inventory", "itemContainer")) then
+				return "Target found in inventory."
+			end
+			if not send(run, request) then return "Could not open appraisal." end
+			run.wait(0.5)
+			local items = path(playerGui, "EventAppraise", "EventAppraise", "List")
+			if not items then return "Appraisal UI unavailable." end
+			if not send(run, begin) then return "Appraisal rejected." end
+			run.wait(0.8)
+			for row = 0, 6 do
+				run.say("Selecting treasure row " .. (row + 1) .. " of 7")
+				local selected = false
+				for slot = row * 3 + 1, row * 3 + 3 do
+					local ok, result = send(run, selectSlot, slot)
+					if ok and result then selected = true; break end
+				end
+				if not selected then return "Row unavailable. Check your treasure." end
+				run.wait(0.25)
+			end
+			run.wait(0.5)
+			if not items:FindFirstChildWhichIsA("TextLabel", true) then return "No appraisal results available." end
+			local matched = hasTarget(items)
+			if not send(run, take) then return "Could not take the results." end
+			if matched then return "Target found. Check your inventory." end
+			run.wait(1.5)
+		end
+	end, "equipment")
+
+
+	group("Angler quests")
+	local anglerLocations = {}
+	for _, choice in pairs(choices) do
+		if choice.category == "NPC" and choice.name == "Angler" then
+			table.insert(anglerLocations, choice.location)
+		end
+	end
+	table.sort(anglerLocations)
+	local angler = selector("Quest Angler location", "Angler", anglerLocations, "Moosewood")
+	local function quest()
+		local folder = path(stats(), "Quests")
+		if folder then
+			for _, q in ipairs(folder:GetChildren()) do
+				if q.Name:find("Angler Quest", 1, true) then
+					local skip = {AutoComplete = true, Icon = true, Tracking = true}
+					for _, child in ipairs(q:GetChildren()) do
+						if not skip[child.Name] and not child.Name:find("_Goal", 1, true) then
+							return child.Name, q:IsA("StringValue") and q.Value or ""
+						end
+					end
+					return nil, ""
+				end
+			end
+		end
+		local quests = data("quests")
+		for key, q in pairs(quests or {}) do
+			if tostring(key):lower():find("angler", 1, true) and type(q) == "table" then
+				local text = tostring(q.Description or q.Text or q.Value or "")
+				local target = q.Fish or q.Target or q.FishName
+				if type(target) ~= "string" then
+					target = nil
+					for _, fish in ipairs(namefish) do
+						if (not target or #fish > #target) and text:lower():find(fish:lower(), 1, true) then target = fish end
+					end
+				end
+				return target, text
+			end
+		end
+		if not folder and not quests then return nil, nil end
+		return false, ""
+	end
+	local function fishingZone(description, location)
+		local zones = path(workspace, "zones", "fishing")
+		local best
+		for _, zone in ipairs(zones and zones:GetChildren() or {}) do
+			if zone:IsA("BasePart") and (not best or #zone.Name > #best.Name) and
+				searchKey(description):find(searchKey(zone.Name), 1, true) then best = zone end
+		end
+		if not best and zones then best = zones:FindFirstChild(location) end
+		if best and best:IsA("BasePart") then return best.CFrame * CFrame.new(0, best.Size.Y / 2 + 3, 0) end
+		for _, choice in pairs(choices) do
+			if choice.category == "NPC" and choice.name == "Angler" and choice.location == location then
+				return CFrame.new(choice.xyz[1], choice.xyz[2] + 1, choice.xyz[3] + 3)
+			end
+		end
+		return nil
+	end
+	job("AutoAngler", "Auto Angler", "Accept, fish and hand in quests at the selected Angler.", function(run)
+		if not returnAfter(run) then return "Character not ready." end
+		local dialog = net("RF/DialogInteract")
+		if not dialog then return "Dialogue unavailable." end
+		local fishingFor, lastRequest, attempts
+		while true do
+			local target, description = quest()
+			run.check()
+			if not description then return "Quest data unavailable." end
+			if target == nil then return "Cannot identify the requested fish." end
+			local location = angler()
+			for _, areaName in ipairs(anglerLocations) do
+				if description:lower():find(areaName:match("^([^/]+)"):lower():gsub("%s+$", ""), 1, true) then
+					location = areaName
+					break
+				end
+			end
+			local catch
+			for _, tool in ipairs(tools()) do if tool.Name == target then catch = tool; break end end
+			if not target or catch then
+				run.mode("tools")
+				fishingFor = nil
+				local request = target or "New quest"
+				attempts = lastRequest == request and attempts + 1 or 1
+				lastRequest = request
+				if attempts > 2 then return "Quest unchanged. Check the Angler dialogue." end
+				run.say(catch and ("Returning " .. target) or ("Requesting quest · " .. location))
+				local npc = visit(run, "Angler", location)
+				if catch and not equip(run, catch) then return "Could not equip the quest fish." end
+				if not prompt(run, npc) then return "Angler prompt unavailable." end
+				run.wait(0.8)
+				if not send(run, dialog, 1, 1) then return "Angler dialogue rejected." end
+				run.wait(2)
+			else
+				lastRequest = nil
+				if fishingFor ~= target then
+					local cf = fishingZone(description, location)
+					if not cf or not move(run, cf) then return "Fishing location unavailable." end
+					fishingFor = target
+					run.mode("angler")
+					run.say("Fishing for " .. target .. " · " .. location)
+				end
+				run.wait(1.5)
+			end
+		end
+	end, "equipment")
+
+	group("Totems")
+	local day = selector("Day totems", "SelectedDayTotems", totemOptions, {})
+	local night = selector("Night totems", "SelectedNightTotems", totemOptions, {})
+	local function stack(name)
+		local inventory = data("Inventory")
+		if not inventory then return nil end
+		local total = 0
+		for _, item in pairs(inventory) do
+			if type(item) == "table" and item.name == name then
+				total += (item.sub and item.sub.Stack) or 1
+			end
+		end
+		return total
+	end
+	job("AutoTotemToggle", "Auto Multi Totem", "Use each selected totem once per day or night.", function(run)
+		local previous, used = nil, {}
+		while #day() + #night() > 0 do
+			local now = cycle()
+			if now ~= "Day" and now ~= "Night" then return "World cycle unavailable." end
+			if previous ~= now then previous, used = now, {} end
+			local chosen = now == "Day" and day() or night()
+			local missing = 0
+			for _, name in ipairs(chosen) do
+				if cycle() ~= now then break end
+				if not used[name] and table.find(totemOptions, name) then
+					local item = path(player.Character, name) or path(player, "Backpack", name)
+					local before = stack(name)
+					if not before then return "Inventory unavailable." end
+					if item and item:IsA("Tool") and before > 0 then
+						run.mode("tools")
+						if not equip(run, item) then return "Could not equip " .. name end
+						if cycle() ~= now then break end
+						run.say("Using " .. name)
+						item:Activate()
+						run.wait(4)
+						local after = stack(name)
+						if not after or after >= before then return name .. " use unconfirmed." end
+						used[name] = true
+					else
+						missing += 1
+					end
+				end
+			end
+			run.mode(nil)
+			run.say(now .. " · " .. (missing > 0 and (missing .. " unavailable") or "Waiting for cycle change"))
+			run.wait(2)
+		end
+		return "Choose day or night totems first."
+	end, "equipment")
+	local function coins()
+		local cash = path(stats(), "Stats", "coins") or path(player, "leaderstats", "C$")
+		return cash and tonumber(cash.Value)
+	end
+
+	-- A totem can stream in after leaving a waypoint. Watch only world.interactables.
+	local function watchAurora(run, boughtSpots)
+		local folder, added
+		local candidates = {}
+		local function track(obj)
+			if (obj:IsA("Model") or obj:IsA("BasePart")) and searchKey(obj.Name) == "auroratotem" then
+				candidates[obj] = true
+			end
+		end
+		local function alreadyBought(point)
+			for _, previous in ipairs(boughtSpots) do
+				if (point - previous).Magnitude <= 3 then return true end
+			end
+			return false
+		end
+		local restorePosition = run.finish
+		run.finish = function()
+			if added then added:Disconnect() end
+			restorePosition()
+		end
+		return function(part)
+			local current = path(workspace, "world", "interactables")
+			if folder ~= current then
+				if added then added:Disconnect(); added = nil end
+				table.clear(candidates)
+				folder = current
+				if folder then
+					added = folder.DescendantAdded:Connect(track)
+					for _, obj in ipairs(folder:GetDescendants()) do track(obj) end
+				end
+			end
+			if not current then return nil end
+			local closest, distance = nil, math.huge
+			for obj in pairs(candidates) do
+				if not obj:IsDescendantOf(current) or searchKey(obj.Name) ~= "auroratotem" then
+					candidates[obj] = nil
+				elseif not candidates[obj.Parent] and (obj:IsA("BasePart") or obj:FindFirstChildWhichIsA("BasePart", true)) then
+					local point = obj:GetPivot().Position
+					local d = (part.Position - point).Magnitude
+					if d < distance and not alreadyBought(point) then
+						closest, distance = obj, d
+					end
+				end
+			end
+			return closest
+		end
+	end
+
+	job("AutoBuyAurora", "Auto Buy Aurora", "Spends 500,000 C$ per totem. Repeats while affordable.", function(run)
+		local cost = 500000
+		local purchase = net("RF/AuroraTotem/Purchase")
+		if not purchase then return "Aurora purchase unavailable." end
+		local part = root()
+		if not part or not returnAfter(run) then return "Character not ready." end
+		local boughtSpots = {}
+		local nearest = watchAurora(run, boughtSpots)
+		while true do
+			local balance = coins()
+			if not balance then return "C$ balance unavailable." end
+			if balance < cost then break end
+			local found = nearest(part)
+			for i, v in ipairs(auroraCoordinates) do
+				if found then break end
+				run.say(("Searching for Aurora · %d/%d"):format(i, #auroraCoordinates))
+				if not move(run, CFrame.new(v[1], v[2], v[3])) then return "Character changed." end
+				if not path(workspace, "world", "interactables") then
+					run.say("Waiting for world interactables...")
+					for _ = 1, 20 do
+						run.wait(0.25)
+						if path(workspace, "world", "interactables") then break end
+					end
+					if not path(workspace, "world", "interactables") then return "World interactables did not load." end
+				end
+				for attempt = 1, 4 do
+					if attempt > 1 then run.wait(0.2) end
+					if part ~= root() then return "Character changed." end
+					found = nearest(part)
+					if found then break end
+				end
+			end
+			if not found then
+				return ("No new Aurora at %d spots. Bought %d."):format(#auroraCoordinates, #boughtSpots)
+			end
+
+			run.say("Aurora found. Moving into range...")
+			local point = found:GetPivot().Position
+			if (part.Position - point).Magnitude > 6 then
+				if not move(run, CFrame.new(point.X, point.Y + 2, point.Z + 3)) then return "Character changed." end
+			else
+				run.wait(0.2)
+			end
+			local previous = stack("Aurora Totem")
+			local before = coins()
+			if not before then return "C$ balance unavailable." end
+			if before < cost then break end
+			local folder = path(workspace, "world", "interactables")
+			if part ~= root() then return "Character changed." end
+			if not folder or not found:IsDescendantOf(folder) or searchKey(found.Name) ~= "auroratotem" then
+				return "Aurora Totem disappeared before purchase."
+			end
+			point = found:GetPivot().Position
+			if (part.Position - point).Magnitude > 6 then return "Aurora Totem is out of reach." end
+
+			run.say("Buying Aurora Totem...")
+			local accepted, result = send(run, purchase, found)
+			if not accepted then return "Aurora purchase rejected." end
+			-- Never retry a purchase while its inventory or balance update may still be in flight.
+			run.say("Confirming Aurora purchase...")
+			local confirmed = false
+			local success = result == true or (type(result) == "table" and result.success == true)
+			for _ = 1, 20 do
+				run.wait(0.25)
+				local after = coins()
+				if after and before - after == cost then
+					local current = previous and stack("Aurora Totem")
+					if success or (current and current > previous) then
+						confirmed = true
+						break
+					end
+				end
+			end
+			if not confirmed then return "Purchase unconfirmed. Check C$ and inventory." end
+			table.insert(boughtSpots, point)
+			run.say("Aurora purchases · " .. #boughtSpots)
+			if (coins() or 0) < cost then break end
+			run.wait(10)
+		end
+		return #boughtSpots > 0 and ("Aurora Totems bought · " .. #boughtSpots) or "Requires 500,000 C$."
+	end, "equipment")
+
+
+	-- Misc only. Opt in each session. No reporting endpoint or application shutdown.
+	local staffStatus = label(pages.Misc, "", px(6, 257), dim(1, -16, 0, 46), 12, C.muted)
+	staffStatus.TextWrapped = true
+	local staffHelp = "Leaves this server if a staff role is found. No external reports."
+	staffStatus.Text = staffHelp
+	local groupService = game:GetService("GroupService")
+	local roles = {
+		mod = true, moderator = true, admin = true, administrator = true, staff = true,
+		dev = true, developer = true, owner = true, founder = true, supervisor = true,
+		manager = true, management = true, executive = true, president = true,
+		director = true, chairman = true, chairwoman = true, chairperson = true, tester = true,
+	}
+	local function staffRole(other)
+		local result = groupService:GetRolesInGroupAsync(other.UserId, game.CreatorId)
+		for _, entry in ipairs(result.Roles or {}) do
+			local name = entry.Name:lower()
+			for word in name:gmatch("%a+") do
+				if roles[word] then return true end
+			end
+			if name:find("content creator", 1, true) then return true end
+		end
+		return other:IsInGroupAsync(1200769)
+	end
+	local generation = 0
+	local function checkPlayer(other)
+		if not switches.AntiStaff or other == player then return end
+		local ticket = generation
+		task.spawn(function()
+			if disposed or ticket ~= generation then return end
+			local ok, staff = pcall(staffRole, other)
+			if disposed or ticket ~= generation or not switches.AntiStaff or other.Parent ~= Players then return end
+			if not ok then
+				staffStatus.Text = "Some roles could not be checked."
+			elseif staff then
+				generation += 1
+				stopAll()
+				player:Kick("Arvane · Anti Staff detected a staff role. You left the server.")
+			end
+		end)
+	end
+	local renderStaff
+	local function setStaff(on)
+		generation += 1
+		staffStatus.Text = staffHelp
+		if not on then return end
+		if game.CreatorType ~= Enum.CreatorType.Group then
+			staffStatus.Text = "This experience has no creator group."
+			switches.AntiStaff = false
+			renderStaff()
+			return
+		end
+		staffStatus.Text = "Watching staff roles. A match will disconnect you."
+		for _, other in ipairs(Players:GetPlayers()) do checkPlayer(other) end
+	end
+	renderStaff = toggle(pages.Misc, "Anti Staff", switches, "AntiStaff", 200, 52, setStaff)
+	listen(Players.PlayerAdded, checkPlayer)
+	table.insert(syncRefreshers, function()
+		switches.AntiStaff = false
+		setStaff(false)
+		renderStaff()
+	end)
+
+	controls.Size = dim(1, 0, 0, y)
+	closePicker()
+end
+setupAutomation()
 
 -- Perfect Catch percentage
 local sliderCard = rect(fishSettings, "Perfect Catch", px(2, 48), dim(1, -8, 0, 104), C.card, 11)
@@ -1979,7 +3760,7 @@ for _, step in ipairs({-1, 1}) do
 end
 local function bindSlider(surface, applyX)
 	surface.InputBegan:Connect(function(input)
-		if confirming or minimized or sliderInput then return end
+		if confirming or minimized or sliderInput or drag then return end
 		if input.UserInputType == Enum.UserInputType.Touch or input.UserInputType == Enum.UserInputType.MouseButton1 then
 			sliderInput = {input = input, applyX = applyX}
 			applyX(input.Position.X)
@@ -2091,10 +3872,9 @@ end)
 
 -- About
 local about = pages.About
-icon(about, "Arvane", px(14, 20))
-label(about, "ARVANE", px(35, 2), dim(1, -38, 0, 36), 18, C.text, bold)
+brandTitle(about, px(35, 2), 36, 18)
 for i, tip in ipairs({
-	{"Move the panel", "Drag the title bar to move the panel."},
+	{"Move and resize", "Drag the title bar to move the panel. Drag an edge or corner to resize it."},
 	{"Minimize the panel", "Press the minus button, then tap the Arvane logo to restore the panel."},
 	{"Close the panel", "Rejoin the game to reopen Arvane after closing it."},
 }) do
@@ -2105,13 +3885,162 @@ for i, tip in ipairs({
 end
 
 -- Restore & Confirm
-local restore = button(area, "Restore", dim(0, 35, 0.5, 0), px(48, 48), C.bar, 14)
+local restore = button(area, "Restore", dim(0, 35, 0.5, 0), px(48, 48), rgb(8, 26, 56), 14)
 restore.AnchorPoint, restore.Visible = center, false
-outline(restore, accent, 0.14, 1.4)
-icon(restore, "Arvane", px(24, 24)); hover(restore, C.bar, C.hover)
+outline(restore, accent, 0, 2)
+hover(restore, restore.BackgroundColor3, rgb(16, 43, 80))
+
+local function mountLogos()
+	-- ArvaneLogo.png, packed as a 120x120 RGBA texture so the script works without an asset upload.
+	local function logoPixels(): buffer
+		local encoded = [[
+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
+	zXb0CavQt1Yu
+	]]
+		local encoding = game:GetService("EncodingService")
+		local packed = encoding:Base64Decode(buffer.fromstring((encoded:gsub("%s", ""))))
+		return encoding:DecompressBuffer(packed, Enum.CompressionAlgorithm.Zstd)
+	end
+
+	-- Render the same transparent logo with static UI gradients when EditableImage is unavailable.
+	local function drawLogoStrips(parent, pixels: buffer, size)
+		local resolution = if size > 40 then 48 else 32
+		local step = 96 / resolution
+		local function sample(x, y)
+			local r, g, b, alpha = 0, 0, 0, 0
+			for dy = 0, step - 1 do
+				local index = ((9 + y * step + dy) * 120 + 12 + x * step) * 4
+				for _ = 1, step do
+					local a = buffer.readu8(pixels, index + 3)
+					r += buffer.readu8(pixels, index) * a
+					g += buffer.readu8(pixels, index + 1) * a
+					b += buffer.readu8(pixels, index + 2) * a
+					alpha += a
+					index += 4
+				end
+			end
+			-- Weight edge colors by coverage so the transparent margin never adds a black fringe.
+			local divisor = math.max(1, alpha) * 255
+			return Color3.new(r / divisor, g / divisor, b / divisor), 1 - alpha / (step * step * 255)
+		end
+		for y = 0, resolution - 1 do
+			for x = 0, resolution - 1, 16 do
+				local colors, transparency, visible = {}, {}, false
+				for i = 0, 15 do
+					local color, fade = sample(x + i, y)
+					if fade < 1 then visible = true end
+					colors[i + 1] = ColorSequenceKeypoint.new(i / 15, color)
+					transparency[i + 1] = NumberSequenceKeypoint.new(i / 15, fade)
+				end
+				if visible then
+					local strip = rect(parent, "Pixels", UDim2.fromScale(x / resolution, y / resolution),
+						UDim2.fromScale(16 / resolution, 1 / resolution), Color3.new(1, 1, 1))
+					configure(Instance.new("UIGradient"), strip, {
+						Color = ColorSequence.new(colors), Transparency = NumberSequence.new(transparency),
+					})
+				end
+			end
+		end
+	end
+
+	local decoded, pixels = pcall(logoPixels)
+	local ready, content = pcall(function()
+		if not decoded then return nil end
+		local size = Vector2.new(120, 120)
+		local image = game:GetService("AssetService"):CreateEditableImage({Size = size})
+		if not image then return nil end
+		gui.Destroying:Connect(function() image:Destroy() end)
+		image:WritePixelsBuffer(Vector2.zero, size, pixels)
+		return Content.fromObject(image)
+	end)
+	local function place(parent, pos, size)
+		if not decoded then
+			icon(parent, "Arvane", pos)
+		elseif ready and content then
+			configure(Instance.new("ImageLabel"), parent, {
+				Name = "ArvaneLogo", AnchorPoint = center, Position = pos, Size = px(size, size),
+				BackgroundTransparency = 1, ImageContent = content, Active = false,
+				ImageRectOffset = Vector2.new(12, 9), ImageRectSize = Vector2.new(96, 96),
+			})
+		else
+			local tile = rect(parent, "ArvaneLogo", pos, px(size, size))
+			tile.AnchorPoint = center
+			drawLogoStrips(tile, pixels, size)
+		end
+	end
+	place(handle, px(23, 24), 40)
+	place(about, px(17, 20), 34)
+	place(restore, px(24, 24), 44)
+end
+mountLogos()
+
 local function setMinimized(value)
 	if disposed or confirming or minimized == value then return end
-	minimized, sliderInput = value, nil
+	minimized, sliderInput, drag = value, nil, nil
 	syncOrbit()
 	restore.Visible, window.Visible = value, not value
 	if value then
@@ -2127,7 +4056,7 @@ local modal = button(window, "Confirm", px(0, 0), full, rgb(3, 5, 10), 16)
 modal.Visible, modal.ZIndex, modal.BackgroundTransparency, modal.Selectable = false, 10, 0.22, false
 local dialog = rect(modal, "Dialog", UDim2.fromScale(0.5, 0.5), px(286, 163), C.card, 14)
 dialog.AnchorPoint, dialog.Active = center, true; outline(dialog, C.line)
-local dialogScale = new("UIScale", dialog, {Scale = 1})
+local dialogScale = configure(Instance.new("UIScale"), dialog, {Scale = 1})
 label(dialog, "Close Arvane?", px(18, 15), px(250, 27), 18, C.text, bold)
 local hint = label(dialog, "Rejoin the game to reopen the panel after closing it.", px(18, 45), px(250, 45), 13, C.muted, regular)
 hint.TextWrapped = true
@@ -2140,7 +4069,7 @@ local cancel = dialogButton("Cancel", 18, C.hover, C.text, C.line)
 local confirm = dialogButton("Close", 148, C.red, C.dark, rgb(255, 157, 166))
 local function setConfirm(open)
 	if disposed or minimized or confirming == open then return end
-	confirming, modal.Visible, sliderInput = open, open, nil
+	confirming, modal.Visible, sliderInput, drag = open, open, nil, nil
 	syncOrbit(); panel.Interactable = not open
 	if GuiService.SelectedObject then GuiService.SelectedObject = open and cancel or closeBtn end
 	if open then dialogScale.Scale = 0.94; animate(dialogScale, {Scale = 1}, 0.16) end
@@ -2150,13 +4079,13 @@ cancel.Activated:Connect(function() setConfirm(false) end)
 confirm.Activated:Connect(function() if confirming then gui:Destroy() end end)
 
 -- Drag & Reflow
-local drag
+local manualSize
 local function bounded(target, point)
 	local size = area.AbsoluteSize
 	local halfX = target == anchor and anchor.Size.X.Offset * fit.Scale / 2 or 24
 	local halfY = target == anchor and anchor.Size.Y.Offset * fit.Scale / 2 or 24
-	local marginX = math.min(halfX + 5, size.X / 2)
-	local marginY = math.min(halfY + 5, size.Y / 2)
+	local marginX = math.min(halfX + 8, size.X / 2)
+	local marginY = math.min(halfY + 8, size.Y / 2)
 	target.Position = px(math.clamp(point.X, marginX, size.X - marginX), math.clamp(point.Y, marginY, size.Y - marginY))
 end
 
@@ -2190,7 +4119,7 @@ layoutNavigation = function()
 		if menu then
 			step = math.min(46, math.floor((h - 48 - 2 * topGap) / (tabCount + 0.8 * subCount)))
 			subStep = math.floor(step * 0.8)
-			topGap = math.floor((h - 48 - tabCount * step - subCount * subStep) / 2)
+			topGap = math.min(24, math.floor((h - 48 - tabCount * step - subCount * subStep) / 2))
 			subnav.Position = px(19, topGap + parentIndex * step)
 			subnav.Size = dim(1, -27, 0, subCount * subStep)
 		end
@@ -2230,26 +4159,23 @@ layoutNavigation = function()
 	end
 end
 
-local function reflow()
-	local size = area.AbsoluteSize
-	if size.X < 1 or size.Y < 1 then return end
-	drag, sliderInput = nil, nil
-	local availableW, availableH = math.max(1, size.X - 16), math.max(1, size.Y - 16)
-	compact = availableW < 550 and availableH > availableW * 0.82
-	local w, h
-	if compact then
-		w = math.clamp(availableW, 320, 470); h = math.clamp(availableH, 370, 518)
-	else
-		w = math.clamp(math.floor(math.min(availableW * 0.86, availableH * 1.5)), 560, 720)
-		h = math.floor(w * 9 / 16 + 0.5)
-	end
-	fit.Scale = math.min(1, availableW / w, availableH / h)
+local function layoutPanel(w, h, scale)
+	compact = w < 560
+	fit.Scale = scale
 	anchor.Size = px(w, h)
-	bounded(anchor, size / 2); bounded(restore, Vector2.new(35, size.Y / 2))
 	identity.Visible = not compact
+	local titleEnd = pageTitle.Position.X.Offset + pageTitle.Size.X.Offset
+	local handleWidth = w + handle.Size.X.Offset
+	pageTitle.Visible = handleWidth >= titleEnd + 8
+	titleDivider.Visible = pageTitle.Visible
+	if identity.Visible then
+		local nameRight = handleWidth + identity.Position.X.Offset + userName.Position.X.Offset
+		userName.Size = px(math.min(131, nameRight - titleEnd - 8), 48)
+	end
 	local side = sidebarWidth(w)
 	layoutNavigation()
-	local bodyHeight = h - (compact and 132 or 72)
+	-- Home can scroll when a very short panel uses bottom navigation.
+	local bodyHeight = math.max(238, h - (compact and 132 or 72))
 	local bodyWidth = w - (compact and 20 or side + 24)
 	local heroH = math.floor(bodyHeight * 0.53)
 	banner.Size = dim(1, -5, 0, heroH)
@@ -2267,23 +4193,112 @@ local function reflow()
 		tile.BackgroundTransparency = small and 1 or 0.87
 	end
 end
+
+-- Input deltas are in screen pixels. Scale down only below the usable layout size.
+local function applyManualSize(width, height)
+	local scale = math.min(1, width / 320, height / 315)
+	layoutPanel(math.round(width / scale), math.round(height / scale), scale)
+end
+
+local function reflow()
+	local size = area.AbsoluteSize
+	if size.X < 1 or size.Y < 1 then return end
+	drag, sliderInput = nil, nil
+	local availableW, availableH = math.max(1, size.X - 16), math.max(1, size.Y - 16)
+	if manualSize then
+		applyManualSize(math.min(manualSize.X, availableW), math.min(manualSize.Y, availableH))
+		bounded(anchor, Vector2.new(anchor.Position.X.Offset, anchor.Position.Y.Offset))
+	else
+		local w, h
+		if availableW < 550 and availableH > availableW * 0.82 then
+			w = math.clamp(availableW, 320, 470)
+			h = math.clamp(availableH, 370, 518)
+		else
+			w = math.clamp(math.floor(math.min(availableW * 0.86, availableH * 1.5)), 560, 720)
+			h = math.floor(w * 9 / 16 + 0.5)
+		end
+		layoutPanel(w, h, math.min(1, availableW / w, availableH / h))
+		bounded(anchor, size / 2)
+	end
+	bounded(restore, Vector2.new(35, size.Y / 2))
+end
 area:GetPropertyChangedSignal("AbsoluteSize"):Connect(reflow)
 
-local function beginDrag(surface, target)
+local function beginDrag(surface, target, xDir, yDir)
 	surface.InputBegan:Connect(function(input)
 		local touch = input.UserInputType == Enum.UserInputType.Touch
-		if drag or sliderInput or confirming or (not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1) then return end
+		if disposed or drag or sliderInput or confirming or minimized ~= (target == restore) then return end
+		if not touch and input.UserInputType ~= Enum.UserInputType.MouseButton1 then return end
 		local pos = target.Position
-		drag = {input = input, touch = touch, start = input.Position, target = target, origin = Vector2.new(pos.X.Offset, pos.Y.Offset), moved = false}
+		drag = {
+			input = input, touch = touch, start = input.Position, target = target, moved = false,
+			origin = Vector2.new(pos.X.Offset, pos.Y.Offset), xDir = xDir, yDir = yDir,
+			width = anchor.Size.X.Offset * fit.Scale, height = anchor.Size.Y.Offset * fit.Scale,
+		}
 	end)
 end
-beginDrag(handle, anchor); beginDrag(restore, restore)
+
+-- The title drag area starts inside the grips, away from the window controls.
+do
+	local moveHandle = button(handle, "MoveWindow", px(15, 7), dim(1, -15, 1, -7))
+	moveHandle.Selectable = false
+	beginDrag(moveHandle, anchor)
+	beginDrag(restore, restore)
+
+	local function grip(name, xDir, yDir)
+		local corner = xDir ~= 0 and yDir ~= 0
+		local size = if corner then px(28, 28) elseif xDir == 0 then dim(1, -28, 0, 14) else dim(0, 14, 1, -28)
+		local pos = UDim2.fromScale((xDir + 1) / 2, (yDir + 1) / 2)
+		local hit = button(window, "Resize" .. name, pos, size)
+		hit.AnchorPoint, hit.ZIndex, hit.Selectable = center, 6, false
+		local markSize = if corner then px(11, 2) elseif xDir == 0 then px(30, 2) else px(2, 30)
+		local inset = corner and 8 or 1
+		local mark = rect(hit, "Grip", dim(0.5, -inset * xDir, 0.5, -inset * yDir), markSize, accent, 2)
+		mark.AnchorPoint, mark.Rotation = center, -45 * xDir * yDir
+		local idle = name == "BottomRight" and 0.35 or 1
+		mark.BackgroundTransparency = idle
+		hit.MouseEnter:Connect(function() mark.BackgroundTransparency = 0 end)
+		hit.MouseLeave:Connect(function() mark.BackgroundTransparency = idle end)
+		beginDrag(hit, anchor, xDir, yDir)
+	end
+	grip("Left", -1, 0)
+	grip("Right", 1, 0)
+	grip("Top", 0, -1)
+	grip("Bottom", 0, 1)
+	grip("TopLeft", -1, -1)
+	grip("TopRight", 1, -1)
+	grip("BottomLeft", -1, 1)
+	grip("BottomRight", 1, 1)
+end
+
+-- Measure from the original opposite edge so hitting a limit never shifts it.
+local function resizeAxis(origin: number, length: number, delta: number, direction: number, limit: number, minimum: number)
+	if direction == 0 then return origin, length end
+	local fixed = origin - direction * length / 2
+	local maximum = math.max(1, if direction > 0 then limit - 8 - fixed else fixed - 8)
+	local nextLength = math.clamp(length + direction * delta, math.min(length, minimum, maximum), maximum)
+	return fixed + direction * nextLength / 2, nextLength
+end
+
 listen(Input.InputChanged, function(input)
 	if not drag or confirming then return end
 	if drag.touch then if input ~= drag.input then return end elseif input.UserInputType ~= Enum.UserInputType.MouseMovement then return end
 	local delta = input.Position - drag.start
-	if not drag.moved and delta.Magnitude < 6 then return end
-	drag.moved = true; bounded(drag.target, drag.origin + Vector2.new(delta.X, delta.Y))
+	if drag.xDir ~= nil then
+		local viewport = area.AbsoluteSize
+		local x, width = resizeAxis(drag.origin.X, drag.width, delta.X, drag.xDir, viewport.X, 256)
+		local y, height = resizeAxis(drag.origin.Y, drag.height, delta.Y, drag.yDir, viewport.Y, 240)
+		if not drag.moved and width == drag.width and height == drag.height then return end
+		if drag.moved and manualSize.X == width and manualSize.Y == height then return end
+		drag.moved = true
+		manualSize = Vector2.new(width, height)
+		applyManualSize(width, height)
+		bounded(anchor, Vector2.new(x, y))
+	else
+		if not drag.moved and delta.Magnitude < 6 then return end
+		drag.moved = true
+		bounded(drag.target, drag.origin + Vector2.new(delta.X, delta.Y))
+	end
 end)
 listen(Input.InputEnded, function(input)
 	if not drag then return end
