@@ -590,7 +590,7 @@ local C = {
 	green = rgb(86, 224, 175),
 }
 local accent = rgb(107, 170, 255)
-local settings = {Notifikasi = true, Suara = false, Animasi = true}
+local settings = {Notifikasi = true, Suara = false, Animasi = true, AntiAFK = false}
 local connections, syncRefreshers = {}, {}
 local currentPage, minimized, confirming, disposed = nil, false, false, false
 
@@ -1869,6 +1869,60 @@ for i, option in ipairs({
 	toggle(pages.Misc, option[1], settings, option[2], 2 + (i - 1) * 66, 56, option[3])
 end
 
+-- Only manage Arvane's own idle listener so switching off leaves other scripts intact.
+do
+	local helpText = "Sends a virtual click when Roblox detects inactivity."
+	local status = label(pages.Misc, helpText, px(6, 367), dim(1, -16, 0, 39), 12, C.muted)
+	status.TextWrapped = true
+	local idleConnection: RBXScriptConnection?
+	local renderAntiAFK
+
+	-- Infinite Yield's idle click, using the shared service when available.
+	type MouseInput = VirtualInputManager & {
+		SendMouseButtonEvent: (VirtualInputManager, number, number, number, boolean, Instance, number) -> (),
+	}
+	local function sendClick()
+		local manager = game:GetService("VirtualInputManager") :: MouseInput
+		manager:SendMouseButtonEvent(0, 0, 0, true, game, 0)
+		manager:SendMouseButtonEvent(0, 0, 0, false, game, 0)
+	end
+	local function sendFallbackClick()
+		local user = game:GetService("VirtualUser")
+		user:CaptureController()
+		user:ClickButton2(Vector2.zero)
+	end
+	local function stopAntiAFK()
+		settings.AntiAFK = false
+		if idleConnection then idleConnection:Disconnect(); idleConnection = nil end
+	end
+	local function onIdle()
+		if disposed or not settings.AntiAFK then return end
+		if pcall(sendClick) or pcall(sendFallbackClick) then
+			status.Text = "Idle detected. Virtual click sent."
+		else
+			stopAntiAFK()
+			renderAntiAFK()
+			status.Text = "Anti AFK stopped. Virtual input is unavailable."
+			uiAction:Fire("AntiAFK", false)
+		end
+	end
+	local function setAntiAFK(enabled)
+		if enabled then
+			if not idleConnection then idleConnection = player.Idled:Connect(onIdle) end
+			status.Text = "Anti AFK is on. Waiting for inactivity."
+		else
+			stopAntiAFK()
+			status.Text = helpText
+		end
+	end
+	renderAntiAFK = toggle(pages.Misc, "Anti AFK", settings, "AntiAFK", 312, 52, setAntiAFK)
+	gui.Destroying:Connect(stopAntiAFK)
+	table.insert(syncRefreshers, function()
+		setAntiAFK(false)
+		renderAntiAFK()
+	end)
+end
+
 local config = _G.Config
 
 -- MiscFishing cleanup runs locally and only for the current UI session.
@@ -2177,10 +2231,10 @@ local function setupMiscCleanup(fishNames, inventoryFish)
 		hint.TextWrapped = true
 		return hint
 	end
-	fishStatus = cleanupToggle("Delete Fish Model", "DeleteFishModel", 312, DeleteFishModel, fishHelp)
-	cleanupToggle("Delete All Map", "DeleteMap", 414, DeleteAllMap,
+	fishStatus = cleanupToggle("Delete Fish Model", "DeleteFishModel", 414, DeleteFishModel, fishHelp)
+	cleanupToggle("Delete All Map", "DeleteMap", 516, DeleteAllMap,
 		"Removes scenery locally and adds a safety floor. Turn off to restore the map.")
-	cleanupToggle("Delete All Characters", "DeletePlayer", 516, DeleteAllCharacters,
+	cleanupToggle("Delete All Characters", "DeletePlayer", 618, DeleteAllCharacters,
 		"Hides other players and top-level humanoid models locally. Keeps your character.")
 end
 
