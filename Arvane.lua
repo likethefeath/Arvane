@@ -586,11 +586,12 @@ local bold, medium, regular = Enum.Font.GothamBold, Enum.Font.GothamMedium, Enum
 local C = {
 	base = rgb(12, 15, 23), bar = rgb(17, 21, 31), card = rgb(24, 29, 42),
 	hover = rgb(34, 41, 58), line = rgb(44, 51, 68), muted = rgb(166, 176, 198),
+	picked = rgb(137, 195, 255), pickedHover = rgb(164, 211, 255),
 	text = rgb(241, 245, 255), dark = rgb(9, 15, 28), red = rgb(255, 128, 139),
 	green = rgb(86, 224, 175),
 }
 local accent = rgb(107, 170, 255)
-local settings = {Notifikasi = true, Suara = false, Animasi = true, AntiAFK = false}
+local settings = {Notifikasi = true, Suara = false, Animasi = true, AntiAFK = true}
 local connections, syncRefreshers = {}, {}
 local currentPage, minimized, confirming, disposed = nil, false, false, false
 
@@ -834,7 +835,7 @@ local function showPage(name, target)
 end
 
 for i, name in ipairs(names) do
-	if submenus[name] then
+	if submenus[name] or name == "About" then
 		local container = rect(content, name, px(0, 0), full)
 		container.Visible = false
 		pages[name] = container
@@ -886,20 +887,26 @@ for parent, menu in pairs(submenus) do
 	end
 end
 
+-- Home and About share the same rounded blue banner.
+local function makeBanner(parent, name, position)
+	local card = rect(parent, name, position, dim(1, -5, 0, 150), Color3.new(1, 1, 1), 13)
+	card.ClipsDescendants = true
+	configure(Instance.new("UIGradient"), card, {
+		Rotation = 10,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, rgb(12, 24, 42)),
+			ColorSequenceKeypoint.new(0.4, rgb(12, 33, 68)),
+			ColorSequenceKeypoint.new(0.78, rgb(18, 62, 130)),
+			ColorSequenceKeypoint.new(1, rgb(9, 28, 57)),
+		}),
+	})
+	outline(card, C.base:Lerp(accent, 0.37))
+	return card
+end
+
 -- Home
 local home = pages.Home
-local banner = rect(home, "Welcome", px(2, 2), dim(1, -5, 0, 150), Color3.new(1, 1, 1), 13)
-banner.ClipsDescendants = true
-configure(Instance.new("UIGradient"), banner, {
-	Rotation = 10,
-	Color = ColorSequence.new({
-		ColorSequenceKeypoint.new(0, rgb(12, 24, 42)),
-		ColorSequenceKeypoint.new(0.4, rgb(12, 33, 68)),
-		ColorSequenceKeypoint.new(0.78, rgb(18, 62, 130)),
-		ColorSequenceKeypoint.new(1, rgb(9, 28, 57)),
-	}),
-})
-outline(banner, C.base:Lerp(accent, 0.37))
+local banner = makeBanner(home, "Welcome", px(2, 2))
 local system = rect(banner, "Orbit", dim(1, -111, 0.5, 0), px(180, 180))
 system.AnchorPoint = center
 local artScale = configure(Instance.new("UIScale"), system, {Scale = 1})
@@ -1165,34 +1172,61 @@ local function selectPlayer(target)
 	uiAction:Fire("TeleportPlayer", target)
 end
 
-local function teleportRow(parent, name, text, y, onSelect, showCategory)
+local function choiceRow(parent, name, text, y, onSelect, mode)
 	local b = button(parent, name, px(0, y), dim(1, 0, 0, 44), C.card, 9)
-	hover(b, C.card, C.hover)
+	b.Activated:Connect(onSelect)
+	local showCategory = mode == "Search"
 	local title = label(b, text, px(12, 0), dim(1, showCategory and -88 or -46, 1, 0), 13)
 	local category
 	if showCategory then
 		category = label(b, "", dim(1, -80, 0, 0), px(48, 44), 12, accent)
 		category.TextXAlignment = Enum.TextXAlignment.Right
 	end
-	icon(b, "Chevron", dim(1, -18, 0.5, 0), C.muted)
-	b.Activated:Connect(onSelect)
-	return b, title, category
+	local arrow = icon(b, "Chevron", dim(1, -18, 0.5, 0), C.muted)
+	if mode ~= "Picker" then
+		hover(b, C.card, C.hover)
+		return b, title, category, nil
+	end
+
+	local check = label(b, "✓", dim(1, -33, 0, 0), dim(0, 30, 1, 0), 17, C.dark, bold)
+	check.Name, check.TextXAlignment = "Checkmark", Enum.TextXAlignment.Center
+	local hovered, focused = false, false
+	local function paint()
+		local over = hovered or focused
+		if check.Visible then
+			b.BackgroundColor3 = over and C.pickedHover or C.picked
+		else
+			b.BackgroundColor3 = over and C.hover or C.card
+		end
+	end
+	b.MouseEnter:Connect(function() hovered = true; paint() end)
+	b.MouseLeave:Connect(function() hovered = false; paint() end)
+	b.SelectionGained:Connect(function() focused = true; paint() end)
+	b.SelectionLost:Connect(function() focused = false; paint() end)
+	local function setPicked(picked: boolean)
+		check.Visible, arrow.Visible = picked, not picked
+		title.TextColor3 = picked and C.dark or C.text
+		title.Font = picked and bold or medium
+		paint()
+	end
+	return b, title, category, setPicked
 end
 
--- Reuse a small set of rows for the long NPC list and global search results.
-local function scrollingChoices(page, offset, showCategory)
+-- NPCs, search results and Automation options reuse rows as the list scrolls.
+local function scrollingChoices(page, offset, mode)
+	local showCategory = mode == "Search"
 	page.AutomaticCanvasSize = Enum.AutomaticSize.None
 	local body = rect(page, "Destinations", px(3, offset), dim(1, -10, 0, 0))
 	local items, pool, stride, first, visibleRows = {}, {}, 50, 0, 0
 	local function createRow(slot)
 		local row = {}
-		row.button, row.title, row.tag = teleportRow(body, "", "", 0, function()
+		row.button, row.title, row.tag, row.setPicked = choiceRow(body, "", "", 0, function()
 			if slot > visibleRows then return end
 			local choice = items[first + slot - 1]
 			if not choice then return end
 			if showCategory then showPage("Teleport", choice.category) end
 			choice.onSelect()
-		end, showCategory)
+		end, mode)
 		row.location = label(row.button, "", px(12, 23), dim(1, -44, 0, 17), 12, C.text)
 		row.gps = label(row.button, "", px(12, 40), dim(1, -44, 0, 16), 11, C.muted)
 		return row
@@ -1216,6 +1250,7 @@ local function scrollingChoices(page, offset, showCategory)
 				row.button.Position, row.button.Size = px(0, (index - 1) * stride), dim(1, 0, 0, height)
 				row.title.Text = choice.text
 				row.title.Size = dim(1, showCategory and -88 or -46, 0, detailed and 26 or height)
+				if row.setPicked then row.setPicked(choice.picked) end
 				if row.tag then
 					row.tag.Text, row.tag.Size = choice.category, px(48, detailed and 26 or height)
 				end
@@ -1246,7 +1281,7 @@ local function scrollingChoices(page, offset, showCategory)
 		refresh()
 	end
 end
-local showMatches = scrollingChoices(searchResults, 0, true)
+local showMatches = scrollingChoices(searchResults, 0, "Search")
 
 local function searchKey(text)
 	return (text:lower():gsub("[%s'%-]", ""))
@@ -1254,7 +1289,7 @@ end
 
 local choices = {}
 local function addTeleportChoice(category, parent, name, text, y, onSelect)
-	local row = teleportRow(parent, name, text, y, onSelect)
+	local row = choiceRow(parent, name, text, y, onSelect, "Destination")
 	choices[row] = {
 		category = category, name = name, text = text,
 		key = searchKey(text), onSelect = onSelect,
@@ -1446,7 +1481,7 @@ local function addNPCs(destinations)
 		entries[i] = choice
 		choices[data] = choice
 	end
-	local showNPCs = scrollingChoices(page, 63, false)
+	local showNPCs = scrollingChoices(page, 63, "NPC")
 	showNPCs(entries)
 end
 
@@ -1985,10 +2020,10 @@ action(coordPanel, "Teleport to coordinates", px(0, 50), dim(1, 0, 0, 40), funct
 end)
 
 -- Toggle
-local function toggle(parent, text, state, key, y, height, onChange)
+local function toggle(parent, text, state, key, y, height, onChange, caption: string?)
 	local b = button(parent, text, px(2, y), dim(1, -8, 0, height), C.card, 10)
 	outline(b); hover(b, C.card, C.hover)
-	label(b, text, px(14, 0), dim(1, -82, 1, 0), 14)
+	label(b, caption or text, px(14, 0), dim(1, -82, 1, 0), 14)
 	local track = rect(b, "Switch", dim(1, -56, 0.5, -11), px(42, 22), C.line, 11)
 	local knob = rect(track, "Knob", px(3, 3), px(16, 16), C.text, 8)
 	local function render()
@@ -2053,8 +2088,8 @@ do
 			uiAction:Fire("AntiAFK", false)
 		end
 	end
-	local function setAntiAFK(enabled)
-		if enabled then
+	local function syncAntiAFK()
+		if settings.AntiAFK then
 			if not idleConnection then idleConnection = player.Idled:Connect(onIdle) end
 			status.Text = "Anti AFK is on. Waiting for inactivity."
 		else
@@ -2062,12 +2097,10 @@ do
 			status.Text = helpText
 		end
 	end
-	renderAntiAFK = toggle(pages.Misc, "Anti AFK", settings, "AntiAFK", 312, 52, setAntiAFK)
+	renderAntiAFK = toggle(pages.Misc, "Anti AFK", settings, "AntiAFK", 312, 52, syncAntiAFK)
+	syncAntiAFK()
 	gui.Destroying:Connect(stopAntiAFK)
-	table.insert(syncRefreshers, function()
-		setAntiAFK(false)
-		renderAntiAFK()
-	end)
+	table.insert(syncRefreshers, syncAntiAFK)
 end
 
 local config = _G.Config
@@ -2543,10 +2576,12 @@ local function setupAutomation()
 	round(filter, 8)
 	local list = scrollPage(picker, "Options")
 	list.Position, list.Size, list.Visible = px(0, 86), dim(1, 0, 1, -86), true
-	local showOptions = scrollingChoices(list, 0, false)
+	local showOptions = scrollingChoices(list, 0, "Picker")
 	local emptyOptions = label(list, "No matches", px(6, 0), dim(1, -14, 0, 34), 13, C.muted)
-	local y, active, savedScroll = 0, nil, Vector2.zero
+	local active, savedScroll = nil, Vector2.zero
 	local jobs, switches, selectors = {}, {}, {}
+	local overview = {body = controls, height = 0}
+	local currentGroup, sections = overview, {}
 	local function preferences()
 		if type(config.Automation) ~= "table" then config.Automation = {} end
 		return config.Automation
@@ -2559,10 +2594,30 @@ local function setupAutomation()
 		end
 		return parent
 	end
+	-- Each row keeps its position inside its section. Folding only moves the sections.
+	local function reserve(height)
+		local offset = currentGroup.height
+		currentGroup.height += height
+		return offset
+	end
+	local function layoutSections()
+		local top = overview.height + 3
+		for _, section in ipairs(sections) do
+			section.header.Position = px(2, top)
+			top += section.header.Size.Y.Offset + 8
+			if section.body.Visible then
+				section.body.Position = px(8, top)
+				section.body.Size = dim(1, -8, 0, section.height)
+				top += section.height + 4
+			end
+		end
+		controls.Size = dim(1, 0, 0, top)
+		page.CanvasSize = px(0, top + 6)
+	end
 	local function closePicker()
 		active = nil
 		picker.Visible, controls.Visible = false, true
-		page.CanvasSize = px(0, y + 6)
+		layoutSections()
 		page.CanvasPosition = savedScroll
 	end
 	page:GetPropertyChangedSignal("Visible"):Connect(function()
@@ -2583,7 +2638,7 @@ local function setupAutomation()
 			local value = type(opt) == "table" and opt.id or opt
 			if searchKey(text):find(query, 1, true) then
 				table.insert(entries, {
-					name = text, text = (picked[value] and "✓  " or "") .. text,
+					name = text, text = text, picked = picked[value] == true,
 					onSelect = function()
 						if active ~= spec then return end
 						if spec.multi then
@@ -2611,20 +2666,54 @@ local function setupAutomation()
 		if active and active.multi then active.write({}); renderOptions(true) end
 	end)
 	local function group(name)
-		local heading = sectionTitle(controls, name)
-		heading.Position = px(3, y)
-		y += 38
+		local header = button(controls, name .. "Header", px(2, 0), dim(1, -8, 0, 42), C.card, 9)
+		local border = outline(header)
+		hover(header, C.card, C.hover)
+		local arrow = icon(header, "Chevron", dim(0, 18, 0.5, 0), accent)
+		configure(Instance.new("UIScale"), arrow, {Scale = 0.8})
+		local title = label(header, name, px(35, 0), dim(1, -110, 1, 0), 13, C.text, bold)
+		local running = label(header, "Running", dim(1, -75, 0, 0), px(62, 42), 12, C.green)
+		running.TextXAlignment, running.Visible = Enum.TextXAlignment.Right, false
+		local body = rect(controls, name .. "Body", px(0, 0), dim(1, 0, 0, 0))
+		body.Visible = false
+		currentGroup = {name = name, header = header, body = body, height = 0, running = running}
+		table.insert(sections, currentGroup)
+		header.Activated:Connect(function()
+			if disposed or active then return end
+			body.Visible = not body.Visible
+			arrow.Rotation = body.Visible and 90 or 0
+			title.TextColor3 = body.Visible and accent or C.text
+			border.Color = body.Visible and accent or C.line
+			layoutSections()
+			-- Reveal the newly opened options without scrolling the header out of view.
+			local scroll = page.CanvasPosition.Y
+			local viewport = page.AbsoluteSize.Y
+			if body.Visible then
+				local bottom = (body.Position.Y.Offset + body.Size.Y.Offset + 4) * fit.Scale
+				local headerTop = (header.Position.Y.Offset - 2) * fit.Scale
+				scroll = math.max(scroll, math.min(headerTop, bottom - viewport))
+			end
+			local limit = math.max(0, page.CanvasSize.Y.Offset * fit.Scale - viewport)
+			page.CanvasPosition = Vector2.new(0, math.clamp(scroll, 0, limit))
+		end)
+	end
+	local function refreshRunning(section)
+		for _, item in pairs(jobs) do
+			if item.section == section and item.run then
+				section.running.Visible = true
+				return
+			end
+		end
+		section.running.Visible = false
 	end
 	local function hint(text)
-		local line = label(controls, text, px(6, y), dim(1, -16, 0, 32), 12, C.muted)
+		local line = label(currentGroup.body, text, px(6, reserve(37)), dim(1, -16, 0, 32), 12, C.muted)
 		line.TextWrapped = true
-		y += 37
 		return line
 	end
 	local function selector(title, key, options, default)
 		local spec = {multi = type(default) == "table"}
-		local b = button(controls, title, px(2, y), dim(1, -8, 0, 49), C.card, 9)
-		y += 55
+		local b = button(currentGroup.body, title, px(2, reserve(55)), dim(1, -8, 0, 49), C.card, 9)
 		hover(b, C.card, C.hover)
 		label(b, title, px(13, 4), dim(1, -48, 0, 21), 13, C.text)
 		local summary = label(b, "", px(13, 24), dim(1, -48, 0, 19), 12, accent)
@@ -2668,8 +2757,7 @@ local function setupAutomation()
 		return spec.read, open
 	end
 	local function command(text, fn)
-		action(controls, text, px(2, y), dim(1, -8, 0, 38), fn)
-		y += 46
+		action(currentGroup.body, text, px(2, reserve(46)), dim(1, -8, 0, 38), fn)
 	end
 	-- Each run owns its waits and cleanup. Old callbacks cannot resume a restarted job.
 	local function stop(job, message, bad)
@@ -2681,6 +2769,7 @@ local function setupAutomation()
 		end
 		if run and run.finish then pcall(run.finish) end
 		if disposed then return end
+		refreshRunning(job.section)
 		if job.render then job.render() end
 		job.status.Text = message or job.help
 		job.status.TextColor3 = bad and C.red or C.muted
@@ -2697,6 +2786,7 @@ local function setupAutomation()
 		end
 		local run = {}
 		job.run = run
+		refreshRunning(job.section)
 		function run.mode(mode)
 			if job.run == run and not disposed then
 				_G.__ArvaneFishingMode = mode
@@ -2732,17 +2822,17 @@ local function setupAutomation()
 		end)
 	end
 	local function job(key, title, help, work, lock, once)
-		local item = {key = key, title = title, help = help, work = work, lock = lock, run = nil}
+		local item = {key = key, title = title, help = help, work = work, lock = lock, run = nil, section = currentGroup}
 		jobs[key] = item
 		if once then
 			command(title, function()
 				if item.run then stop(item, "Cancelled.") else start(item) end
 			end)
 		else
-			item.render = toggle(controls, title, switches, key, y, 42, function(on)
+			local caption = if title == currentGroup.name then "Enabled" else title
+			item.render = toggle(currentGroup.body, title, switches, key, reserve(45), 42, function(on)
 				if on then start(item) else stop(item) end
-			end)
-			y += 45
+			end, caption)
 		end
 		item.status = hint(help)
 	end
@@ -3160,10 +3250,11 @@ local function setupAutomation()
 		return isFish(item) and item.sub and item.sub.Weight ~= nil
 	end)
 
-	group("Automation")
+	sectionTitle(controls, "Automation").Position = px(3, reserve(38))
 	hint("Equipment tasks run one at a time. Stop them to resume fishing.")
 	command("Stop All Automation", stopAll)
-	group("Inventory")
+
+	group("Auto Favorite")
 	local favorites = selector("Fish to favorite", "Favorites", namefish, {})
 	job("AutoFavorite", "Auto Favorite", "Favorite matching fish as they enter your backpack.", function(run)
 		local sent = {}
@@ -3189,6 +3280,8 @@ local function setupAutomation()
 		end
 		return "Select fish to favorite first."
 	end)
+
+	group("Auto Sell on Held")
 	job("AutoSellOnHeld", "Auto Sell on Held", "Sells the held fish only. Skips favorites and Shady items.", function(run)
 		while true do
 			local tool = held()
@@ -3223,6 +3316,8 @@ local function setupAutomation()
 			run.wait(0.8)
 		end
 	end, "equipment")
+
+	group("Auto Open Bait")
 	job("AutoOpenBait", "Auto Open Bait", "Opens bait crates. Confirm quantities in the game.", function(run)
 		local last, count, repeats
 		while true do
@@ -3246,7 +3341,7 @@ local function setupAutomation()
 	end, "equipment")
 
 
-	group("Fish appraisal")
+	group("Auto Appraise")
 	local mutations = selector("Target mutations", "Mutations", appraiseOptions, {})
 	local appraiser = selector("Appraiser location", "Appraiser", {"Appraiser", "Drowned Appraiser"}, "Appraiser")
 	-- Inventory keys and Tool.link can represent the same ID as a number or a string.
@@ -3448,7 +3543,7 @@ local function setupAutomation()
 		return appraise(run, true)
 	end, "equipment")
 
-	group("Enchant")
+	group("Auto Enchant")
 	local enchants = selector("Target enchants", "Enchants", enchanList, {})
 	local function cycle()
 		local object = path(ReplicatedStorage, "world", "cycle")
@@ -3485,7 +3580,7 @@ local function setupAutomation()
 		return "Select a target enchant first."
 	end, "equipment")
 
-	group("Treasure")
+	group("Treasure Tools")
 	command("Teleport to Jack Marrow", function()
 		for _, choice in pairs(choices) do
 			if choice.category == "NPC" and choice.name == "Jack Marrow" then choice.onSelect(); break end
@@ -3522,6 +3617,8 @@ local function setupAutomation()
 		end
 		return "Chest interactions · " .. count
 	end, "equipment", true)
+
+	group("Auto Treasure Appraise")
 	local treasureTarget = selector("Treasure mutation", "Treasure", {"Big", "Giant"}, "Big")
 	local function hasTarget(container)
 		if not container then return false end
@@ -3568,7 +3665,7 @@ local function setupAutomation()
 	end, "equipment")
 
 
-	group("Angler quests")
+	group("Auto Angler")
 	local anglerLocations = {}
 	for _, choice in pairs(choices) do
 		if choice.category == "NPC" and choice.name == "Angler" then
@@ -3672,7 +3769,7 @@ local function setupAutomation()
 		end
 	end, "equipment")
 
-	group("Totems")
+	group("Auto Totem")
 	local day = selector("Day totems", "SelectedDayTotems", totemOptions, {})
 	local night = selector("Night totems", "SelectedNightTotems", totemOptions, {})
 	local function stack(name)
@@ -3774,6 +3871,7 @@ local function setupAutomation()
 		end
 	end
 
+	group("Auto Buy Aurora")
 	job("AutoBuyAurora", "Auto Buy Aurora", "Spends 500,000 C$ per totem. Repeats while affordable.", function(run)
 		local cost = 500000
 		local purchase = net("RF/AuroraTotem/Purchase")
@@ -3919,7 +4017,6 @@ local function setupAutomation()
 		renderStaff()
 	end)
 
-	controls.Size = dim(1, 0, 0, y)
 	closePicker()
 end
 setupAutomation()
@@ -4039,6 +4136,7 @@ action(cfgRow, "Load", dim(0.33, 2, 0, 0), dim(0.33, -4, 1, 0), function()
 end)
 action(cfgRow, "Reset", dim(0.66, 4, 0, 0), dim(0.34, -4, 1, 0), function()
 	resetConfig()
+	settings.AntiAFK = true
 	for _, fn in ipairs(syncRefreshers) do pcall(fn) end
 end)
 
@@ -4072,17 +4170,24 @@ listen(RunService.RenderStepped, function()
 end)
 
 -- About
-local about = pages.About
-brandTitle(about, px(35, 2), 36, 18)
-for i, tip in ipairs({
-	{"Move and resize", "Drag the title bar to move the panel. Drag an edge or corner to resize it."},
-	{"Minimize the panel", "Press the minus button, then tap the Arvane logo to restore the panel."},
-	{"Close the panel", "Rejoin the game to reopen Arvane after closing it."},
-}) do
-	local y = 52 + (i - 1) * 76
-	label(about, tip[1], px(4, y), dim(1, -10, 0, 20), 14, C.text, bold)
-	local desc = label(about, tip[2], px(4, y + 23), dim(1, -12, 0, 49), 13, C.muted, regular)
-	desc.TextWrapped, desc.TextYAlignment = true, Enum.TextYAlignment.Top
+local creditCard = makeBanner(pages.About, "CreditBanner", dim(0, 2, 0.5, 0))
+creditCard.AnchorPoint = Vector2.new(0, 0.5)
+do
+	configure(Instance.new("UIListLayout"), creditCard, {
+		FillDirection = Enum.FillDirection.Horizontal, SortOrder = Enum.SortOrder.LayoutOrder,
+		HorizontalAlignment = Enum.HorizontalAlignment.Center, VerticalAlignment = Enum.VerticalAlignment.Center,
+		Padding = UDim.new(0, 16),
+	})
+	local portrait = configure(Instance.new("ImageLabel"), creditCard, {
+		Name = "CreatorAvatar", LayoutOrder = 1, Size = px(72, 72),
+		BackgroundColor3 = C.hover, BorderSizePixel = 0,
+		Image = "rbxthumb://type=AvatarHeadShot&id=4136608730&w=150&h=150",
+	})
+	round(portrait, 36)
+	outline(portrait, accent, 0, 2)
+	local credit = label(creditCard, "Made by Pithh", px(0, 0), px(0, 32), 22, C.text, bold)
+	credit.Name, credit.LayoutOrder = "Credit", 2
+	credit.AutomaticSize, credit.TextTruncate = Enum.AutomaticSize.X, Enum.TextTruncate.None
 end
 
 -- Restore & Confirm
@@ -4234,7 +4339,6 @@ Rtm38LANjU1Z9B4FfiFDHTlei2zn4vgw/I5LCcJts4AEdBHSOG5/hv0z2L6KoRg+sGig9X5mTEoZJ0hm
 		end
 	end
 	place(handle, px(23, 24), 40)
-	place(about, px(17, 20), 34)
 	place(restore, px(24, 24), 44)
 end
 mountLogos()
@@ -4380,6 +4484,7 @@ local function layoutPanel(w, h, scale)
 	local bodyWidth = w - (compact and 20 or side + 24)
 	local heroH = math.floor(bodyHeight * 0.53)
 	banner.Size = dim(1, -5, 0, heroH)
+	creditCard.Size = banner.Size
 	artScale.Scale = math.min(1.6, heroH / 165, bodyWidth / 455)
 	system.Position = dim(1, -111 * artScale.Scale, 0.5, 0)
 	local textWidth = bodyWidth - 5 - 215 * artScale.Scale
