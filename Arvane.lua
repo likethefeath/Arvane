@@ -890,43 +890,190 @@ end
 local home = pages.Home
 local banner = rect(home, "Welcome", px(2, 2), dim(1, -5, 0, 150), Color3.new(1, 1, 1), 13)
 banner.ClipsDescendants = true
-local sky = configure(Instance.new("UIGradient"), banner, {Rotation = 12})
-local rim = outline(banner)
-local system = rect(banner, "Orbit", dim(1, -102, 0.5, 0), px(180, 180))
+configure(Instance.new("UIGradient"), banner, {
+	Rotation = 10,
+	Color = ColorSequence.new({
+		ColorSequenceKeypoint.new(0, rgb(12, 24, 42)),
+		ColorSequenceKeypoint.new(0.4, rgb(12, 33, 68)),
+		ColorSequenceKeypoint.new(0.78, rgb(18, 62, 130)),
+		ColorSequenceKeypoint.new(1, rgb(9, 28, 57)),
+	}),
+})
+outline(banner, C.base:Lerp(accent, 0.37))
+local system = rect(banner, "Orbit", dim(1, -111, 0.5, 0), px(180, 180))
 system.AnchorPoint = center
 local artScale = configure(Instance.new("UIScale"), system, {Scale = 1})
 
-local function disk(x, y, diameter, color, parent)
-	local d = rect(parent or system, "Disk", px(x, y), px(diameter, diameter), color, diameter)
-	d.AnchorPoint = center
-	return d
+do
+	local white = Color3.new(1, 1, 1)
+	local tilt = math.rad(-23)
+	local function disk(parent, name, x, y, diameter, color, transparency)
+		local dot = rect(parent, name, px(x, y), px(diameter, diameter), color, diameter)
+		dot.AnchorPoint, dot.BackgroundTransparency = center, transparency or 0
+		return dot
+	end
+	for i, point in ipairs({
+		{-97, -48}, {-113, 19}, {-81, 8}, {-67, -56}, {-24, -60}, {8, -70}, {41, -49}, {85, -6},
+		{75, 18}, {23, 62}, {-71, 55}, {-52, 64}, {-115, 46}, {-101, -12}, {95, 60}, {97, -58},
+	}) do
+		disk(system, "Stardust", 90 + point[1], 90 + point[2], 1 + i % 2, rgb(188, 224, 255), 0.18 + i % 4 * 0.13)
+	end
+	for _, star in ipairs({{-92, 3, 10}, {56, -56, 12}, {25, 59, 8}}) do
+		local x, y, length = 90 + star[1], 90 + star[2], star[3]
+		disk(system, "Glow", x, y, length, accent, 0.89)
+		rect(system, "Star", px(x, y), px(1, length), C.text).AnchorPoint = center
+		rect(system, "Star", px(x, y), px(length - 2, 1), C.text).AnchorPoint = center
+		disk(system, "Star", x, y, 3, white)
+	end
+
+	-- Paint once in planet radii. The ring's far side passes behind the sphere.
+	local function paintPlanet(width, height)
+		local pixels = buffer.create(width * height * 4)
+		local unit = 200 / width / 47
+		local sin, cos = math.sin(tilt), math.cos(tilt)
+		local function byte(value) return math.clamp(math.round(value), 0, 255) end
+		for row = 0, height - 1 do
+			local y = (row + 0.5 - height / 2) * unit
+			for col = 0, width - 1 do
+				local x = (col + 0.5 - width / 2) * unit
+				local u, v = x * cos + y * sin, y * cos - x * sin
+				local radius = math.sqrt(x * x + y * y)
+				local light = -0.65 * x - 0.67 * y
+				local red, green, blue, alpha = 0, 0, 0, 0
+				local cover = math.clamp(0.5 + (1 - radius) / unit, 0, 1)
+				if cover < 1 then
+					local haze = math.exp(math.min(0, 1 - radius) * 4.7)
+					local sun = math.clamp(light, 0, 1)
+					red, green, blue = 26 + 110 * haze * sun, 104 + 123 * haze * sun, 255
+					alpha = haze * (0.34 + 0.54 * sun)
+				end
+				if cover > 0 then
+					local z = math.sqrt(math.max(0, 1 - radius * radius))
+					local latitude = v * 0.96 - z * 0.28
+					local ripple = math.noise(u * 2, latitude * 8, z * 3)
+					local band = latitude + 0.045 * ripple
+					local clouds = math.noise(u * 4, band * 38, z * 4)
+					local stripes = 0.55 + 0.21 * math.sin(band * 24) + 0.10 * math.sin(band * 62) + 0.28 * clouds
+					local day = math.clamp(light + 0.40 * z + 0.12, 0, 1)
+					local ice = day * day * stripes
+					local edge = (1 - z) ^ 3
+					alpha = cover + alpha * (1 - cover)
+					local mix = cover / alpha
+					red += (5 + 14 * day + 91 * ice + edge * (25 + 165 * day) - red) * mix
+					green += (18 + 67 * day + 145 * ice + edge * (60 + 130 * day) - green) * mix
+					blue += (51 + 147 * day + 110 * ice + edge * 172 - blue) * mix
+				end
+
+				if v > 0 or radius > 1 then
+					local ring = math.sqrt(u * u + (v / 0.28) ^ 2)
+					if ring > 1.15 and ring < 2.06 then
+						local outer = ring > 1.78
+						local dust = math.clamp(1 - math.abs(ring - 1.49) * 3.5, 0, 1)
+						local line = math.max(0, 1 - math.abs(ring - 1.74) * 14, 1 - math.abs(ring - 1.93) * 14)
+						local strength = math.max(line, dust * (0.98 + 0.11 * math.sin(ring * 72)))
+						local front = math.clamp(v * 1.8 + 0.55, 0.25, 1)
+						local warm = if outer then 0 else front
+						local a = math.min(1, strength * front)
+						alpha = a + alpha * (1 - a)
+						if a > 0 then
+							local mix = a / alpha
+							red += (110 + 195 * warm + 72 * line - red) * mix
+							green += (180 + 72 * line + 6 * warm - green) * mix
+							blue += (255 - 171 * warm + 85 * line - blue) * mix
+						end
+					end
+				end
+				local offset = (row * width + col) * 4
+				buffer.writeu8(pixels, offset, byte(red))
+				buffer.writeu8(pixels, offset + 1, byte(green))
+				buffer.writeu8(pixels, offset + 2, byte(blue))
+				buffer.writeu8(pixels, offset + 3, byte(alpha * 255))
+			end
+		end
+		return pixels
+	end
+
+	-- Keep the illustration local even when the client cannot allocate an EditableImage.
+	local function drawWithFrames()
+		local function ringHalf(front, radius, thickness, color)
+			local segments = 22
+			local function point(index)
+				local angle = math.pi * (index / segments + (front and 0 or 1))
+				local u, v = radius * math.cos(angle), radius * 0.28 * math.sin(angle)
+				return u * math.cos(tilt) - v * math.sin(tilt), u * math.sin(tilt) + v * math.cos(tilt)
+			end
+			local x, y = point(0)
+			for i = 1, segments do
+				local nx, ny = point(i)
+				local dx, dy = nx - x, ny - y
+				-- Scale coordinates retain subpixel precision at the joins.
+				local position = UDim2.fromScale(0.5 + (x + nx) / 360, 0.5 + (y + ny) / 360)
+				local length = math.sqrt(dx * dx + dy * dy) + 1.5
+				local face = math.sin((i - 0.5) * math.pi / segments)
+				local tint = rgb(18, 62, 130):Lerp(color, if front then 0.58 + 0.42 * face else 0.52 - 0.32 * face)
+				local segment = rect(system, "Ring", position, UDim2.fromScale(length / 180, thickness / 180), tint)
+				segment.AnchorPoint = center
+				segment.Rotation = math.deg(math.atan2(dy, dx))
+				x, y = nx, ny
+			end
+		end
+		for i = 1, 5 do
+			disk(system, "Atmosphere", 90, 90, 94 + i * 8, accent, 0.92 + i * 0.012)
+		end
+		local function rings(front)
+			ringHalf(front, 72, 4, rgb(255, 166, 68))
+			ringHalf(front, 81, 2, rgb(255, 229, 161))
+			ringHalf(front, 90, 1, rgb(159, 211, 255))
+		end
+		rings(false)
+		local planet = disk(system, "Planet", 90, 90, 94, white)
+		configure(Instance.new("UIGradient"), planet, {
+			Rotation = 60,
+			Color = ColorSequence.new({
+				ColorSequenceKeypoint.new(0, rgb(200, 252, 255)),
+				ColorSequenceKeypoint.new(0.22, rgb(110, 220, 255)),
+				ColorSequenceKeypoint.new(0.29, rgb(49, 133, 234)),
+				ColorSequenceKeypoint.new(0.34, rgb(87, 179, 255)),
+				ColorSequenceKeypoint.new(0.46, rgb(24, 104, 216)),
+				ColorSequenceKeypoint.new(0.50, rgb(45, 134, 241)),
+				ColorSequenceKeypoint.new(0.67, rgb(6, 24, 71)),
+				ColorSequenceKeypoint.new(0.82, rgb(5, 19, 48)),
+				ColorSequenceKeypoint.new(1, rgb(36, 104, 206)),
+			}),
+		})
+		outline(planet, accent, 0.35)
+		rings(true)
+	end
+
+	local ok, ready = pcall(function()
+		local size = Vector2.new(320, 256)
+		local image = game:GetService("AssetService"):CreateEditableImage({Size = size})
+		if not image then return end
+		gui.Destroying:Connect(function() image:Destroy() end)
+		image:WritePixelsBuffer(Vector2.zero, size, paintPlanet(size.X, size.Y))
+		configure(Instance.new("ImageLabel"), system, {
+			Name = "Planet", AnchorPoint = center, Position = px(90, 90), Size = px(200, 160),
+			BackgroundTransparency = 1, ImageContent = Content.fromObject(image),
+		})
+		return true
+	end)
+	if not ok or not ready then drawWithFrames() end
+
+	-- Only the moon moves. The planet and rings never need to be repainted.
+	local orbit = rect(system, "MoonOrbit", px(0, 0), full)
+	disk(orbit, "Glow", 146, 135, 22, rgb(255, 180, 80), 0.91)
+	local moon = disk(orbit, "Moon", 146, 135, 16, white)
+	configure(Instance.new("UIGradient"), moon, {
+		Rotation = 54,
+		Color = ColorSequence.new({
+			ColorSequenceKeypoint.new(0, rgb(255, 245, 202)),
+			ColorSequenceKeypoint.new(0.42, rgb(255, 173, 84)),
+			ColorSequenceKeypoint.new(1, rgb(113, 56, 33)),
+		}),
+	})
+	orbitTween = Tweens:Create(orbit, TweenInfo.new(42, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1), {Rotation = 360})
+	gui.Destroying:Connect(function() orbitTween:Cancel() end)
 end
-for i, diameter in ipairs({114, 156, 208}) do outline(disk(90, 90, diameter), C.text, 0.77 + i * 0.05) end
-local planet = disk(90, 90, 84, Color3.new(1, 1, 1))
-local planetGradient = configure(Instance.new("UIGradient"), planet, {Rotation = 57}); outline(planet, C.text, 0.74)
-local orbit = rect(system, "MoonOrbit", px(0, 0), full)
-local moon = disk(32, 142, 16, Color3.new(1, 1, 1), orbit)
-local moonSurface = configure(Instance.new("UIGradient"), moon, {Rotation = 74})
-orbitTween = Tweens:Create(orbit, TweenInfo.new(42, Enum.EasingStyle.Linear, Enum.EasingDirection.InOut, -1), {Rotation = 360})
-gui.Destroying:Connect(function() orbitTween:Cancel() end)
-disk(142, 67, 6, C.text); disk(66, 16, 4, C.text, orbit)
-for _, p in ipairs({{8, 63}, {145, 121}, {26, 104}, {166, 78}, {-21, 132}, {43, 42}}) do disk(p[1], p[2], 2, C.text).BackgroundTransparency = 0.3 end
-for _, p in ipairs({{4, 91}, {132, 29}, {164, 141}}) do for _, size in ipairs({px(2, 12), px(10, 2)}) do rect(system, "Star", px(p[1], p[2]), size, C.text, 2).AnchorPoint = center end end
-local deep = rgb(43, 76, 201)
-sky.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, C.bar:Lerp(deep, 0.14)),
-	ColorSequenceKeypoint.new(0.78, C.base:Lerp(deep, 0.58)),
-	ColorSequenceKeypoint.new(1, C.bar:Lerp(deep, 0.31)),
-})
-planetGradient.Color = ColorSequence.new({
-	ColorSequenceKeypoint.new(0, C.text),
-	ColorSequenceKeypoint.new(0.28, accent),
-	ColorSequenceKeypoint.new(0.56, deep),
-	ColorSequenceKeypoint.new(0.92, C.base:Lerp(deep, 0.2)),
-	ColorSequenceKeypoint.new(1, deep),
-})
-moonSurface.Color = ColorSequence.new(C.text, accent)
-rim.Color = C.base:Lerp(accent, 0.37)
 
 label(banner, "Welcome,", dim(0, 18, 0.5, -43), dim(1, -138, 0, 20), 14, C.text, regular)
 local greeting = label(banner, player.DisplayName, dim(0, 17, 0.5, -22), dim(1, -190, 0, 38), 26, C.text, bold)
@@ -4233,9 +4380,11 @@ local function layoutPanel(w, h, scale)
 	local bodyWidth = w - (compact and 20 or side + 24)
 	local heroH = math.floor(bodyHeight * 0.53)
 	banner.Size = dim(1, -5, 0, heroH)
-	artScale.Scale = math.min(1.18, heroH / 165, bodyWidth / 463)
-	system.Position = dim(1, -100 * artScale.Scale, 0.5, 0)
-	greeting.Size = dim(1, -24 - 172 * artScale.Scale, 0, 38)
+	artScale.Scale = math.min(1.6, heroH / 165, bodyWidth / 455)
+	system.Position = dim(1, -111 * artScale.Scale, 0.5, 0)
+	local textWidth = bodyWidth - 5 - 215 * artScale.Scale
+	greeting.Size = px(textWidth - 17, 38)
+	population.Size = px(textWidth - 33, 22)
 	greeting.TextSize = math.clamp(math.floor(bodyWidth / 17), 19, 27)
 	quickTitle.Position = px(3, heroH + 13)
 	local shortcutH = bodyHeight - heroH - 46
