@@ -15,6 +15,11 @@ if oldGui then oldGui:Destroy() end
 
 -- ===== CONFIG & PERSISTENCE =====
 local CONFIG_FILE = "Arvane_FishingConfig.json"
+local LULLABY_MODES = {"Rage (100 Hits)", "Custom Hits", "Legit"}
+local LULLABY_RODS = {
+	"Resistant Composition", "Quickening Symphony", "Strengthening Melody",
+	"Fortuitous Harmony", "Prismatic Sinfonia", "Serene Hymn",
+}
 local DEFAULTS = {
 	isEquipRpd = false,
 	AutoCast = false,
@@ -22,6 +27,11 @@ local DEFAULTS = {
 	InstantReel = false,
 	ReelSpeedBoost = false,
 	AutoShake = false,
+	AutoLullaby = false,
+	LullabyMode = LULLABY_MODES[1],
+	LullabyRodMode = LULLABY_RODS[1],
+	LullabyHitCount = 100,
+	LullabySkipCount = 0,
 	AutoPerfectCatch = false,
 	InstantCast = false,
 	AutoMinigame = false,
@@ -45,10 +55,10 @@ if not _G.__var then
 	_G.__var = { AutoSnapEnabled = false }
 end
 
-local function sellInterval()
-	local seconds = tonumber(_G.Config.AutoSellInterval)
-	if not seconds or seconds ~= seconds then return DEFAULTS.AutoSellInterval end
-	return math.clamp(math.round(seconds), 1, 120)
+local function configNumber(key, minimum, maximum)
+	local value = tonumber(_G.Config[key])
+	if not value or value ~= value then return DEFAULTS[key] end
+	return math.clamp(math.round(value), minimum, maximum)
 end
 
 local function saveConfig()
@@ -89,7 +99,13 @@ local function loadConfig()
 		end
 	end)
 	setReelMode(selectedReelMode())
-	_G.Config.AutoSellInterval = sellInterval()
+	local config = _G.Config
+	config.AutoSellInterval = configNumber("AutoSellInterval", 1, 120)
+	config.AutoLullaby = config.AutoLullaby == true
+	if not table.find(LULLABY_MODES, config.LullabyMode) then config.LullabyMode = DEFAULTS.LullabyMode end
+	if not table.find(LULLABY_RODS, config.LullabyRodMode) then config.LullabyRodMode = DEFAULTS.LullabyRodMode end
+	config.LullabyHitCount = configNumber("LullabyHitCount", 1, 100)
+	config.LullabySkipCount = configNumber("LullabySkipCount", 0, 10)
 	-- Older saves used a 1x to 3x multiplier.
 	local size = _G.Config.barSize
 	_G.Config.barSize = size == true or (tonumber(size) or 1) > 1
@@ -2184,47 +2200,97 @@ for i, option in ipairs({
 	toggle(pages.Misc, option[1], settings, option[2], 2 + (i - 1) * 66, 56, option[3])
 end
 
--- Only manage Arvane's own idle listener so switching off leaves other scripts intact.
+type MouseInput = VirtualInputManager & {
+	SendMouseButtonEvent: (VirtualInputManager, number, number, number, boolean, Instance, number) -> (),
+}
+local function sendClick(x, y)
+	local manager = game:GetService("VirtualInputManager") :: MouseInput
+	manager:SendMouseButtonEvent(x, y, 0, true, game, 0)
+	manager:SendMouseButtonEvent(x, y, 0, false, game, 0)
+end
+
+-- Window focus is separate from minimizing the Arvane panel.
 do
-	local helpText = "Sends a virtual click when Roblox detects inactivity."
+	local helpText = "Sends a virtual click on idle or while Roblox is in the background."
 	local status = label(pages.Misc, helpText, px(6, 367), dim(1, -16, 0, 39), 12, C.muted)
 	status.TextWrapped = true
 	local idleConnection: RBXScriptConnection?
+	local backgroundConnection: RBXScriptConnection?
+	local inBackground = false
+	local backgroundClicks = 0
+	local lastClick = -math.huge
+	local backgroundInterval = 60
 	local renderAntiAFK
 
-	-- Infinite Yield's idle click, using the shared service when available.
-	type MouseInput = VirtualInputManager & {
-		SendMouseButtonEvent: (VirtualInputManager, number, number, number, boolean, Instance, number) -> (),
-	}
-	local function sendClick()
-		local manager = game:GetService("VirtualInputManager") :: MouseInput
-		manager:SendMouseButtonEvent(0, 0, 0, true, game, 0)
-		manager:SendMouseButtonEvent(0, 0, 0, false, game, 0)
-	end
 	local function sendFallbackClick()
 		local user = game:GetService("VirtualUser")
 		user:CaptureController()
 		user:ClickButton2(Vector2.zero)
 	end
+	local function stopBackground()
+		if backgroundConnection then
+			backgroundConnection:Disconnect()
+			backgroundConnection = nil
+		end
+	end
 	local function stopAntiAFK()
 		settings.AntiAFK = false
+		stopBackground()
+		backgroundClicks = 0
+		lastClick = -math.huge
 		if idleConnection then idleConnection:Disconnect(); idleConnection = nil end
 	end
 	local function onIdle()
 		if disposed or not settings.AntiAFK then return end
-		if pcall(sendClick) or pcall(sendFallbackClick) then
-			status.Text = "Idle detected. Virtual click sent."
+		-- Idled and WindowFocusReleased can arrive together.
+		local now = os.clock()
+		if now - lastClick < 2 then return end
+		lastClick = now
+		if pcall(sendClick, 0, 0) or pcall(sendFallbackClick) then
+			if inBackground then
+				backgroundClicks += 1
+				status.Text = "Roblox in background. Virtual clicks sent: " .. backgroundClicks
+			else
+				status.Text = "Idle detected. Virtual click sent."
+			end
 		else
 			stopAntiAFK()
 			renderAntiAFK()
 			status.Text = "Anti AFK stopped. Virtual input is unavailable."
+			notifyError("Anti AFK", status.Text)
 			uiAction:Fire("AntiAFK", false)
 		end
 	end
+	local function startBackground()
+		if disposed or not settings.AntiAFK or backgroundConnection then return end
+		status.Text = "Roblox in background. Anti AFK is on."
+		backgroundConnection = RunService.Heartbeat:Connect(function()
+			if inBackground and os.clock() >= lastClick + backgroundInterval then onIdle() end
+		end)
+		onIdle()
+	end
+	listen(Input.WindowFocusReleased, function()
+		if inBackground then return end
+		inBackground = true
+		backgroundClicks = 0
+		startBackground()
+	end)
+	listen(Input.WindowFocused, function()
+		if not inBackground then return end
+		inBackground = false
+		stopBackground()
+		if settings.AntiAFK and not disposed then
+			status.Text = "Anti AFK is on. Background clicks sent: " .. backgroundClicks
+		end
+	end)
 	local function syncAntiAFK()
 		if settings.AntiAFK then
 			if not idleConnection then idleConnection = player.Idled:Connect(onIdle) end
-			status.Text = "Anti AFK is on. Waiting for inactivity."
+			if inBackground then
+				startBackground()
+			else
+				status.Text = "Anti AFK is on. Waiting for inactivity."
+			end
 		else
 			stopAntiAFK()
 			status.Text = helpText
@@ -2665,8 +2731,44 @@ listen(RunService.Heartbeat, function(delta)
 	displaySellStatus()
 end)
 
+-- The same picker styling and layout apply to Reel Mode and the Lullaby settings.
+local function modePicker(parent, title, menuName, modes, getValue, setValue, relayout)
+	local header = button(parent, title, px(2, 0), dim(1, -8, 0, 41), C.card, 10)
+	outline(header); hover(header, C.card, C.hover)
+	label(header, title, px(14, 0), dim(0.4, -14, 1, 0), 14)
+	local value = label(header, "", dim(0.4, 0, 0, 0), dim(0.6, -38, 1, 0), 13, accent)
+	value.TextXAlignment = Enum.TextXAlignment.Right
+	local arrow = icon(header, "Chevron", dim(1, -18, 0.5, 0), C.muted)
+	local menu = rect(parent, menuName, px(2, 0), dim(1, -8, 0, #modes * 48))
+	local painters = {}
+	local function render(open)
+		local selected = getValue()
+		value.Text = selected
+		menu.Visible = open
+		arrow.Rotation = open and -90 or 90
+		for mode, paint in pairs(painters) do paint(mode == selected) end
+	end
+	for index, mode in ipairs(modes) do
+		local _, _, _, paint = choiceRow(menu, mode, mode, (index - 1) * 48, function()
+			setValue(mode)
+			render(false)
+			relayout()
+			saveConfig()
+		end, "Picker")
+		painters[mode] = paint
+	end
+	header.Activated:Connect(function() render(not menu.Visible); relayout() end)
+	table.insert(syncRefreshers, function() render(false); relayout() end)
+	render(false)
+	return function(y)
+		header.Position = px(2, y)
+		menu.Position = px(2, y + 48)
+		return y + 48 + (menu.Visible and #modes * 48 or 0)
+	end
+end
+
+local syncLullaby, renderLullaby
 local fishingOptions = {
-	{"Reel Mode"},
 	{"Auto Equip Rod", "isEquipRpd", saveConfig},
 	{"Auto Cast", "AutoCast", function(on)
 		if not on and _G.ResetAutoCastState then pcall(_G.ResetAutoCastState) end
@@ -2675,6 +2777,7 @@ local fishingOptions = {
 	{"Auto Shake", "AutoShake", function() saveConfig() end},
 	{"Instant Bobber", "InstantCast", function() saveConfig() end},
 	{"Auto Perfect Catch", "AutoPerfectCatch", function() saveConfig() end},
+	{"Auto Lullaby", "AutoLullaby", function() syncLullaby(); saveConfig() end},
 	{"Auto Nuke Minigame", "AutoMinigame", function(on)
 		if _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, on) end
 		saveConfig()
@@ -2687,44 +2790,15 @@ local fishingOptions = {
 	{"Break Streak", "BreakStreakEnabled", function() saveConfig() end},
 }
 do
-	local parent, y = fishing, 44
+	local rest = rect(fishing, "More Fishing", px(0, 0), dim(1, 0, 0, #fishingOptions * 48))
+	local modes = {"Off", "Instant Reel V1", "Instant Reel V2", "Legit V1", "Legit V2"}
+	local placeReel
+	local function layout() rest.Position = px(0, placeReel(44)) end
+	placeReel = modePicker(fishing, "Reel Mode", "Reel Choices", modes, selectedReelMode, setReelMode, layout)
+	layout()
 	for i, option in ipairs(fishingOptions) do
-		if option[1] == "Reel Mode" then
-			local header = button(fishing, "Reel Mode", px(2, y), dim(1, -8, 0, 41), C.card, 10)
-			outline(header); hover(header, C.card, C.hover)
-			label(header, "Reel Mode", px(14, 0), dim(0.46, -14, 1, 0), 14)
-			local value = label(header, "", dim(0.46, 0, 0, 0), dim(0.54, -38, 1, 0), 13, accent)
-			value.TextXAlignment = Enum.TextXAlignment.Right
-			local arrow = icon(header, "Chevron", dim(1, -18, 0.5, 0), C.muted)
-			local modes = {"Off", "Instant Reel V1", "Instant Reel V2", "Legit V1", "Legit V2"}
-			local menuTop = y + 48
-			local menu = rect(fishing, "Reel Choices", px(2, menuTop), dim(1, -8, 0, #modes * 48))
-			local rest = rect(fishing, "More Fishing", px(0, menuTop), dim(1, 0, 0, (#fishingOptions - i) * 48))
-			local painters = {}
-			local function render(open)
-				local selected = selectedReelMode()
-				value.Text = selected
-				menu.Visible = open == true
-				arrow.Rotation = menu.Visible and -90 or 90
-				rest.Position = px(0, menuTop + (menu.Visible and #modes * 48 or 0))
-				for mode, paint in pairs(painters) do paint(mode == selected) end
-			end
-			for index, mode in ipairs(modes) do
-				local _, _, _, paint = choiceRow(menu, mode, mode, (index - 1) * 48, function()
-					setReelMode(mode)
-					render(false)
-					saveConfig()
-				end, "Picker")
-				painters[mode] = paint
-			end
-			header.Activated:Connect(function() render(not menu.Visible) end)
-			table.insert(syncRefreshers, function() render(false) end)
-			render(false)
-			parent, y = rest, 0
-		else
-			toggle(parent, option[1], config, option[2], y, 41, option[3])
-			y += 48
-		end
+		local render = toggle(rest, option[1], config, option[2], (i - 1) * 48, 41, option[3])
+		if option[2] == "AutoLullaby" then renderLullaby = render end
 	end
 end
 if config.AutoMinigame and _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, true) end
@@ -4427,6 +4501,7 @@ local function makeMiniSlider(parent, title, y, minV, maxV, step, suffix, getter
 	end
 	bindSlider(sliderHit, applyX)
 	table.insert(syncRefreshers, render); render()
+	return card
 end
 
 toggle(fishSettings, "Bar Size Full", config, "barSize", 162, 60, saveConfig)
@@ -4456,6 +4531,195 @@ end)
 
 local help = label(fishSettings, "Drag the slider or use + and − to adjust the percentage.", px(4, 452), dim(1, -12, 0, 36), 13, C.muted, regular)
 help.TextWrapped, help.TextYAlignment = true, Enum.TextYAlignment.Top
+
+-- Follow the visible metronome. The game scores each tap.
+local function setupLullaby(status)
+	local connection: RBXScriptConnection?
+	local meter, needle, reelTick
+	local candidates = {}
+	local attempts, skipped, zone, nextScan = 0, 0, nil, 0
+	local function reset(current)
+		meter, needle, reelTick = current, nil, _G.ReelStartTick
+		attempts, skipped, zone, nextScan = 0, 0, nil, 0
+		table.clear(candidates)
+	end
+	local function display(message)
+		if status.Text ~= message then status.Text = message end
+	end
+	local function visible(obj)
+		while obj and obj ~= playerGui do
+			if obj:IsA("GuiObject") and not obj.Visible then return false end
+			obj = obj.Parent
+		end
+		return obj == playerGui
+	end
+
+	-- Look for actual rotation. A static outline or an inherited rotation is not a beat.
+	local function movingArm()
+		if needle and needle:IsDescendantOf(meter) and visible(needle) then return needle end
+		local now = os.clock()
+		if now >= nextScan then
+			nextScan = now + 0.3
+			table.clear(candidates)
+			for _, obj in ipairs(meter:GetDescendants()) do
+				if obj:IsA("GuiObject") and visible(obj) then candidates[obj] = obj.Rotation end
+			end
+			return nil
+		end
+		local moving, count = nil, 0
+		for obj, initial in pairs(candidates) do
+			local angle = obj.Rotation
+			if math.abs(angle - initial) > 0.2 and math.abs(angle) <= 91
+				and obj:IsDescendantOf(meter) and visible(obj) then
+				local name = obj.Name:lower()
+				if name:find("pendulum") or name:find("needle") or name:find("pointer") or name == "arm" then
+					return obj
+				end
+				moving, count = obj, count + 1
+			end
+		end
+		if count == 1 then return moving end
+		return nil
+	end
+
+	-- Angle is measured from vertical. Aim inside the bright sections of each pattern.
+	local function beat(angle)
+		local mode = config.LullabyRodMode
+		if math.abs(angle) > 91 then return nil end
+		if mode == "Quickening Symphony" then return angle <= -25 and "left" or nil end
+		if mode == "Fortuitous Harmony" then return angle >= 25 and "right" or nil end
+		if mode ~= "Strengthening Melody" and math.abs(angle) >= 80 then
+			return angle < 0 and "left" or "right"
+		end
+		if (mode == "Resistant Composition" or mode == "Strengthening Melody") and math.abs(angle) <= 5 then
+			return "center"
+		end
+		return nil
+	end
+
+	local function tap(bar)
+		if confirming or drag or sliderInput or GuiService.MenuIsOpen or Input:GetFocusedTextBox()
+			or Input:IsMouseButtonPressed(Enum.UserInputType.MouseButton1) then return false end
+		local size, pos = bar.AbsoluteSize, bar.AbsolutePosition
+		if size.X <= 0 or size.Y <= 0 then return false end
+		local inset = GuiService:GetGuiInset()
+		local y = math.round(pos.Y + size.Y / 2)
+		for _, fraction in ipairs({0.5, 0.25, 0.75}) do
+			local x = math.round(pos.X + size.X * fraction)
+			local blocked = false
+			for _, item in ipairs(playerGui:GetGuiObjectsAtPosition(x, y)) do
+				if item:IsA("GuiButton") or item:IsA("TextBox") or item:IsA("ScrollingFrame") then
+					blocked = true
+					break
+				end
+			end
+			if not blocked then
+				sendClick(x + inset.X, y + inset.Y)
+				return true
+			end
+		end
+		return false
+	end
+
+	local function stop()
+		if connection then connection:Disconnect(); connection = nil end
+		reset(nil)
+	end
+	local function update()
+		if disposed or not config.AutoLullaby then stop(); return end
+		local character = player.Character
+		local reel = playerGui:FindFirstChild("reel")
+		local bar = reel and reel:IsA("ScreenGui") and reel.Enabled and reel:FindFirstChild("bar")
+		local details = bar and bar:FindFirstChild("Details")
+		local current = details and details:FindFirstChild("Metronome")
+		local tool = current and character and character:FindFirstChildOfClass("Tool")
+		if not tool or not tool.Name:lower():find("lullaby", 1, true) or not visible(current)
+			or _G.__ArvaneFishingMode == "tools" then
+			if meter then reset(nil) end
+			display("Waiting for the Lullaby metronome.")
+			return
+		end
+		if current ~= meter or reelTick ~= _G.ReelStartTick then reset(current) end
+		local limit = config.LullabyMode == "Legit" and 1
+			or (config.LullabyMode == "Custom Hits" and config.LullabyHitCount or 100)
+		if attempts >= limit then
+			display(string.format("Tap limit reached. Sent %d this reel.", attempts))
+			return
+		end
+		needle = movingArm()
+		if not needle then display("Waiting for a moving metronome arm."); return end
+		local target = beat(needle.Rotation)
+		if target == zone then return end
+		zone = target
+		if not target then return end
+		if skipped < config.LullabySkipCount then
+			skipped += 1
+			display(string.format("Skipped %d of %d beats.", skipped, config.LullabySkipCount))
+			return
+		end
+		local ok, sent = pcall(tap, bar)
+		if not ok then
+			stop()
+			config.AutoLullaby = false
+			renderLullaby()
+			saveConfig()
+			display("Mouse input unavailable. Auto Lullaby turned off.")
+			notifyError("Auto Lullaby", status.Text)
+			warn("[Arvane] Auto Lullaby input failed", sent)
+		elseif sent then
+			attempts += 1
+			display(string.format("%d of %d taps sent this reel.", attempts, limit))
+		else
+			display("Input busy or reel bar covered. Waiting for the next beat.")
+		end
+	end
+	gui.Destroying:Connect(stop)
+	local function sync()
+		stop()
+		if config.AutoLullaby and not disposed then
+			display("Waiting for the Lullaby metronome.")
+			connection = RunService.RenderStepped:Connect(update)
+		else
+			display("Auto Lullaby is off. Enable it in Main > Fishing.")
+		end
+	end
+	table.insert(syncRefreshers, sync)
+	sync()
+	return sync
+end
+
+do
+	local title = sectionTitle(fishSettings, "Auto Lullaby")
+	title.Position = px(3, 408)
+	local hint = label(fishSettings, "Match Rod Mode to the pattern on your Lullaby rod. Each reel has its own tap limit.",
+		px(4, 441), dim(1, -12, 0, 40), 12, C.muted)
+	hint.TextWrapped = true
+	local status = label(fishSettings, "", px(4, 0), dim(1, -12, 0, 38), 12, C.muted)
+	status.Name, status.TextWrapped = "Lullaby Status", true
+	local hits = makeMiniSlider(fishSettings, "Lullaby Hit Count", 0, 1, 100, 1, "",
+		function() return config.LullabyHitCount end,
+		function(v) config.LullabyHitCount = v end)
+	local skip = makeMiniSlider(fishSettings, "Skip First Beats", 0, 0, 10, 1, "",
+		function() return config.LullabySkipCount end,
+		function(v) config.LullabySkipCount = v end)
+	local placeMode, placeRod
+	local function layout()
+		local y = placeRod(placeMode(488))
+		hits.Visible = config.LullabyMode == "Custom Hits"
+		hits.Position = px(2, y)
+		if hits.Visible then y += 70 end
+		skip.Position = px(2, y)
+		status.Position = px(4, y + 65)
+		cfgRow.Position = px(2, y + 110)
+		help.Position = px(4, y + 154)
+	end
+	placeMode = modePicker(fishSettings, "Lullaby Mode", "Lullaby Choices", LULLABY_MODES,
+		function() return config.LullabyMode end, function(mode) config.LullabyMode = mode end, layout)
+	placeRod = modePicker(fishSettings, "Rod Mode", "Rod Choices", LULLABY_RODS,
+		function() return config.LullabyRodMode end, function(mode) config.LullabyRodMode = mode end, layout)
+	layout()
+	syncLullaby = setupLullaby(status)
+end
 
 -- About
 local creditCard = makeBanner(pages.About, "CreditBanner", dim(0, 2, 0.5, 0))
