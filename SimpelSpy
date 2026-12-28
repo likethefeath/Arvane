@@ -1,0 +1,273 @@
+-- RemoteSpy
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local player = Players.LocalPlayer
+
+local env = getgenv and getgenv() or _G
+if not hookmetamethod or not getnamecallmethod then
+	warn("[RemoteSpy] Executor tidak support hookmetamethod")
+	return
+end
+if env.RemoteSpyClose then env.RemoteSpyClose() end
+
+local SPAM_PER_SECOND = 8
+local MAX_LOGS = 100
+local queue, logs = {}, {}
+local ignored, blocked, rate = {}, {}, {}
+local paused, selected, alive = false, nil, true
+
+-- ===== HOOK (dipasang sekali, dipakai ulang saat script dijalankan lagi) =====
+env.RemoteSpyHandler = function(remote, method, ...)
+	if blocked[remote] then return true end
+	if paused or ignored[remote] then return false end
+	local now = os.clock()
+	local r = rate[remote]
+	if not r or now - r.start > 1 then
+		r = {start = now, count = 0}
+		rate[remote] = r
+	end
+	r.count += 1
+	if r.count > SPAM_PER_SECOND then
+		ignored[remote] = true -- spam: disembunyikan dari log, tetap terkirim
+		return false
+	end
+	table.insert(queue, {
+		remote = remote, method = method, args = table.pack(...),
+		script = getcallingscript and getcallingscript() or nil,
+	})
+	return false
+end
+
+if not env.RemoteSpyHooked then
+	env.RemoteSpyHooked = true
+	local wrap = newcclosure or function(f) return f end
+	local classes = {RemoteEvent = "FireServer", UnreliableRemoteEvent = "FireServer", RemoteFunction = "InvokeServer"}
+
+	local function intercept(self, method, ...)
+		if checkcaller and checkcaller() then return false end -- lewati panggilan dari executor
+		if typeof(self) ~= "Instance" or classes[self.ClassName] ~= method then return false end
+		local handler = env.RemoteSpyHandler
+		return handler ~= nil and handler(self, method, ...)
+	end
+
+	local oldNamecall
+	oldNamecall = hookmetamethod(game, "__namecall", wrap(function(self, ...)
+		local method = getnamecallmethod()
+		if (method == "FireServer" or method == "InvokeServer") and intercept(self, method, ...) then
+			return nil
+		end
+		return oldNamecall(self, ...)
+	end))
+
+	-- Menangkap gaya remote.FireServer(remote, ...)
+	if hookfunction then
+		for className, method in pairs(classes) do
+			local old
+			old = hookfunction(Instance.new(className)[method], wrap(function(self, ...)
+				if intercept(self, method, ...) then return nil end
+				return old(self, ...)
+			end))
+		end
+	end
+end
+
+-- ===== FORMAT =====
+local function pathOf(obj)
+	if obj == game then return "game" end
+	local parent = obj.Parent
+	if not parent then return "nil --[[" .. obj.Name .. "]]" end
+	if parent == game then return 'game:GetService("' .. obj.ClassName .. '")' end
+	if obj.Name:match("^[%a_][%w_]*$") then return pathOf(parent) .. "." .. obj.Name end
+	return pathOf(parent) .. "[" .. string.format("%q", obj.Name) .. "]"
+end
+
+local function serialize(value, depth, seen)
+	local kind = typeof(value)
+	if kind == "string" then return string.format("%q", value) end
+	if kind == "Instance" then return pathOf(value) end
+	if kind == "Vector3" or kind == "Vector2" or kind == "CFrame" or kind == "Color3" then
+		return kind .. ".new(" .. tostring(value) .. ")"
+	end
+	if kind ~= "table" then return tostring(value) end
+	if depth > 4 or seen[value] then return "{...}" end
+	seen[value] = true
+	local parts = {}
+	for k, v in pairs(value) do
+		table.insert(parts, string.rep("    ", depth + 1) .. "[" .. serialize(k, depth + 1, seen) .. "] = " .. serialize(v, depth + 1, seen))
+	end
+	seen[value] = nil
+	if #parts == 0 then return "{}" end
+	return "{\n" .. table.concat(parts, ",\n") .. "\n" .. string.rep("    ", depth) .. "}"
+end
+
+local function codeOf(entry)
+	local args = {}
+	for i = 1, entry.args.n do args[i] = serialize(entry.args[i], 0, {}) end
+	local source = entry.script and pathOf(entry.script) or "tidak diketahui"
+	return "-- Dipanggil oleh: " .. source .. "\n" ..
+		pathOf(entry.remote) .. ":" .. entry.method .. "(" .. table.concat(args, ", ") .. ")"
+end
+
+-- ===== UI 16:9 =====
+local gui = Instance.new("ScreenGui")
+gui.Name, gui.ResetOnSpawn, gui.DisplayOrder = "RemoteSpy", false, 999
+gui.Parent = gethui and gethui() or player:WaitForChild("PlayerGui")
+
+local BG, CARD, ACCENT = Color3.fromRGB(18, 20, 28), Color3.fromRGB(32, 36, 48), Color3.fromRGB(100, 165, 255)
+
+local function make(class, parent, props)
+	local obj = Instance.new(class)
+	for k, v in pairs(props) do obj[k] = v end
+	obj.Parent = parent
+	return obj
+end
+
+local window = make("Frame", gui, {
+	Size = UDim2.fromOffset(640, 360), Position = UDim2.fromScale(0.5, 0.5),
+	AnchorPoint = Vector2.new(0.5, 0.5), BackgroundColor3 = BG, BorderSizePixel = 0, Active = true,
+})
+local scale = make("UIScale", window, {})
+local viewport = workspace.CurrentCamera.ViewportSize
+scale.Scale = math.min(1, viewport.X / 660, viewport.Y / 380)
+
+local function button(parent, text, x, y, w, callback)
+	local b = make("TextButton", parent, {
+		Text = text, Position = UDim2.fromOffset(x, y), Size = UDim2.fromOffset(w, 26),
+		BackgroundColor3 = CARD, TextColor3 = Color3.new(1, 1, 1), BorderSizePixel = 0,
+		Font = Enum.Font.GothamMedium, TextSize = 12,
+	})
+	make("UICorner", b, {CornerRadius = UDim.new(0, 6)})
+	b.Activated:Connect(function() callback(b) end)
+	return b
+end
+
+local title = make("TextLabel", window, {
+	Text = "  Remote Spy", Size = UDim2.fromOffset(300, 34), BackgroundTransparency = 1,
+	TextColor3 = ACCENT, Font = Enum.Font.GothamBold, TextSize = 15,
+	TextXAlignment = Enum.TextXAlignment.Left, Active = true,
+})
+
+local list = make("ScrollingFrame", window, {
+	Position = UDim2.fromOffset(8, 38), Size = UDim2.fromOffset(230, 314),
+	BackgroundColor3 = CARD, BorderSizePixel = 0, ScrollBarThickness = 3,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+})
+make("UIListLayout", list, {Padding = UDim.new(0, 2), SortOrder = Enum.SortOrder.LayoutOrder})
+
+local detailScroll = make("ScrollingFrame", window, {
+	Position = UDim2.fromOffset(246, 38), Size = UDim2.fromOffset(386, 280),
+	BackgroundColor3 = CARD, BorderSizePixel = 0, ScrollBarThickness = 3,
+	CanvasSize = UDim2.new(), AutomaticCanvasSize = Enum.AutomaticSize.XY,
+})
+local detail = make("TextBox", detailScroll, {
+	Position = UDim2.fromOffset(6, 6), Size = UDim2.fromOffset(370, 0), AutomaticSize = Enum.AutomaticSize.XY,
+	BackgroundTransparency = 1, TextColor3 = Color3.new(1, 1, 1), Font = Enum.Font.Code, TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
+	MultiLine = true, ClearTextOnFocus = false, TextEditable = false, Text = "Pilih remote di kiri.",
+})
+
+local fullText = ""
+local function show(text)
+	fullText = text
+	detail.Text = #text > 12000 and text:sub(1, 12000) .. "\n-- terpotong, pakai Copy" or text
+	detailScroll.CanvasPosition = Vector2.zero
+end
+
+button(window, "Copy", 246, 326, 62, function()
+	if setclipboard then setclipboard(fullText) else show("Executor tidak support setclipboard\n\n" .. fullText) end
+end)
+button(window, "Script", 312, 326, 62, function()
+	if not selected then return end
+	local target = selected.script
+	if not target then return show("Script pemanggil tidak diketahui.\n\n" .. codeOf(selected)) end
+	if not decompile then return show("Executor tidak support decompile.\nScript: " .. pathOf(target)) end
+	show("-- Decompile " .. pathOf(target) .. " ...")
+	task.spawn(function()
+		local ok, source = pcall(decompile, target)
+		if alive then show(ok and source or ("Gagal decompile: " .. tostring(source))) end
+	end)
+end)
+button(window, "Ignore", 378, 326, 62, function()
+	if selected then
+		ignored[selected.remote] = true
+		show("Disembunyikan: " .. selected.remote.Name)
+	end
+end)
+button(window, "Block", 444, 326, 62, function()
+	if selected then
+		local remote = selected.remote
+		blocked[remote] = not blocked[remote] or nil
+		show((blocked[remote] and "DIBLOKIR (tidak terkirim): " or "Blokir dibuka: ") .. remote.Name)
+	end
+end)
+button(window, "Reset filter", 510, 326, 122, function()
+	table.clear(ignored); table.clear(blocked); table.clear(rate)
+	show("Semua ignore dan block dihapus.")
+end)
+
+button(window, "Pause", 396, 6, 70, function(b)
+	paused = not paused
+	b.Text = paused and "Resume" or "Pause"
+end)
+button(window, "Clear", 470, 6, 70, function()
+	for _, entry in ipairs(logs) do entry.row:Destroy() end
+	table.clear(logs); table.clear(queue)
+	selected = nil
+	show("Log dibersihkan.")
+end)
+local body = {list, detailScroll}
+local minimized = false
+button(window, "-", 544, 6, 40, function()
+	minimized = not minimized
+	for _, obj in ipairs(body) do obj.Visible = not minimized end
+	window.Size = UDim2.fromOffset(640, minimized and 38 or 360)
+	window.ClipsDescendants = minimized
+end)
+
+local connections = {}
+env.RemoteSpyClose = function()
+	alive = false
+	env.RemoteSpyHandler = nil
+	for _, c in ipairs(connections) do c:Disconnect() end
+	gui:Destroy()
+end
+button(window, "X", 592, 6, 40, function() env.RemoteSpyClose() end)
+
+-- Drag lewat judul
+local dragStart, startPos
+table.insert(connections, title.InputBegan:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragStart, startPos = input.Position, window.Position
+	end
+end))
+table.insert(connections, UserInputService.InputChanged:Connect(function(input)
+	if dragStart and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+		local d = input.Position - dragStart
+		window.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + d.X, startPos.Y.Scale, startPos.Y.Offset + d.Y)
+	end
+end))
+table.insert(connections, UserInputService.InputEnded:Connect(function(input)
+	if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+		dragStart = nil
+	end
+end))
+
+-- Proses antrean di luar hook supaya game tidak lag
+local order = 0
+table.insert(connections, RunService.Heartbeat:Connect(function()
+	for _ = 1, 10 do
+		local entry = table.remove(queue, 1)
+		if not entry then return end
+		order -= 1
+		local prefix = entry.method == "InvokeServer" and "[F] " or "[E] "
+		entry.row = button(list, prefix .. entry.remote.Name, 0, 0, 224, function()
+			selected = entry
+			show(codeOf(entry))
+		end)
+		entry.row.LayoutOrder = order
+		entry.row.TextTruncate = Enum.TextTruncate.AtEnd
+		table.insert(logs, entry)
+		if #logs > MAX_LOGS then table.remove(logs, 1).row:Destroy() end
+	end
+end))
