@@ -3544,36 +3544,73 @@ local function setupAutomation()
 	end, "equipment")
 
 	group("Auto Enchant")
-	local enchants = selector("Target enchants", "Enchants", enchanList, {})
+	local pickEnchant = selector("Target enchant", "Enchants", {"None", table.unpack(enchanList)}, "None")
+	local function enchants()
+		local value = pickEnchant()
+		return value ~= "None" and {value} or {}
+	end
 	local function cycle()
 		local object = path(ReplicatedStorage, "world", "cycle")
 		return object and object.Value
 	end
-	job("AutoEnchant", "Auto Enchant", "Uses the altar at night. Confirm the relic in game.", function(run)
+	job("AutoEnchant", "Auto Enchant", "Rolls at night using your held relic, or an Enchant Relic.", function(run)
+		if #enchants() == 0 then
+			print("[AutoEnchant] Pilih enchant target dulu")
+			return "Select a target enchant first."
+		end
+		local ok, helper = pcall(function()
+			return require(ReplicatedStorage.shared.modules.SharedDataHelper)
+		end)
+		if not ok then return "Cannot load SharedDataHelper." end
+		local interact = net("RF/EnchantAltar/Interact")
+		if not interact then return "Altar remote not found." end
 		local rod = selectedRodName()
 		if not rod then return "Select a rod first." end
 		local atAltar = false
 		while #enchants() > 0 do
 			if selectedRodName() ~= rod then return "Selected rod changed." end
-			local slots = path(playerGui, "hud", "safezone", "equipment", "rods", "scroll", "safezone", rod, "rod", "enchants")
-			if not slots then return "Open the rod menu so enchants can be read." end
-			for _, obj in ipairs(slots:GetChildren()) do
-				if obj:IsA("TextLabel") or obj:IsA("TextButton") then
-					local text = searchKey(obj.Text:gsub("<.->", ""))
-					for _, target in ipairs(enchants()) do
-						if text == searchKey(target) then return "Matched " .. target .. "." end
-					end
+			local read, record = pcall(helper.indexNewFormat, player, {"Rods", rod})
+			run.check()
+			if not read or not record then return "Cannot read rod data." end
+			for _, target in ipairs(enchants()) do
+				for _, current in ipairs({record.enchant or "none", record.secondaryEnchant or "none"}) do
+					if searchKey(tostring(current)) == searchKey(target) then return "Matched " .. target .. "." end
 				end
 			end
-			if cycle() ~= "Night" then
+			if record.keeperboundActive then return "Rod is Keeperbound. Talk to the Keeper Warden first." end
+			local shift = path(ReplicatedStorage, "world", "cycle_timeshift")
+			if cycle() ~= "Night" and (not shift or math.abs(shift.Value - 0.04) < 0.001) then
 				run.say("Waiting for night.")
-			else
-				if not atAltar then
-					if not returnAfter(run) or not move(run, CFrame.new(1310.5, -799.4, -87.7)) then return "Character not ready." end
-					atAltar = true
+				run.wait(3)
+				continue
+			end
+			if not atAltar then
+				if not returnAfter(run) or not move(run, CFrame.new(1310.5, -799.4, -87.7)) then return "Character not ready." end
+				atAltar = true
+				run.wait(1)
+			end
+			local relic = held()
+			if not relic or not relic.Name:find("Relic", 1, true) then
+				relic = nil
+				for _, tool in ipairs(tools()) do
+					if tool.Name == "Enchant Relic" then relic = tool; break end
 				end
-				if not prompt(run, path(workspace, "world", "interactables", "Enchant Altar")) then return "Altar prompt unavailable." end
-				run.say("Waiting for enchantment. Check the relic prompt.")
+				if not relic then return "No Enchant Relic found." end
+				if not equip(run, relic) then return "Could not equip the relic." end
+				run.wait(0.5)
+			end
+			run.say("Enchanting with " .. relic.Name .. "...")
+			local sent, accepted, message = pcall(function()
+				return interact:InvokeServer(relic.Name)
+			end)
+			run.check()
+			if not sent then
+				warn("[AutoEnchant]", accepted)
+				return "Altar request failed."
+			end
+			if not accepted then
+				print("[AutoEnchant]", message)
+				return tostring(message or "Altar rejected the relic."):gsub("<.->", "")
 			end
 			run.wait(3)
 		end
@@ -3586,22 +3623,48 @@ local function setupAutomation()
 			if choice.category == "NPC" and choice.name == "Jack Marrow" then choice.onSelect(); break end
 		end
 	end)
-	job("RepairMap", "Repair Map", "Equip and repair treasure maps at Jack Marrow.", function(run)
-		local npc = nearestNPC("Jack Marrow")
-		local repair = path(npc, "treasure", "repairmap")
-		local part = root()
-		if not npc or not repair or not part or (npc:GetPivot().Position - part.Position).Magnitude > 20 then
-			return "Go to Jack Marrow first."
-		end
-		local count = 0
+	job("RepairMap", "Repair Map", "Teleports to Jack Marrow and repairs your treasure maps.", function(run)
+		-- Same call as Autos.lua: equip the map, then invoke Jack Marrow's repairmap remote.
+		local maps = {}
 		for _, tool in ipairs(tools()) do
-			if tool.Name == "Treasure Map" and equip(run, tool) then
-				if not send(run, repair) then return "Repair rejected." end
-				count += 1
-				run.wait(0.5)
-			end
+			if tool.Name == "Treasure Map" then table.insert(maps, tool) end
 		end
-		return count > 0 and ("Repair requests sent · " .. count) or "No treasure maps found."
+		if #maps == 0 then return "No tool named Treasure Map found." end
+		if not move(run, CFrame.new(-2826, 215, 1518)) then return "Character not ready." end
+		local repair
+		for _ = 1, 20 do
+			repair = path(workspace, "world", "npcs", "Jack Marrow", "treasure", "repairmap")
+			if not repair then
+				for _, container in ipairs({workspace, ReplicatedStorage}) do
+					for _, item in ipairs(container:GetDescendants()) do
+						if item:IsA("RemoteFunction") and item.Name:lower() == "repairmap" then repair = item; break end
+					end
+					if repair then break end
+				end
+				if repair then print("[RepairMap] found", repair:GetFullName()) end
+			end
+			if repair then break end
+			run.say("Waiting for Jack Marrow to load...")
+			run.wait(0.5)
+		end
+		if not repair then return "No repairmap remote found anywhere." end
+		if not repair:IsA("RemoteFunction") then return "repairmap is a " .. repair.ClassName .. "." end
+		run.wait(1)
+		local reply = "none"
+		for i, tool in ipairs(maps) do
+			if not equip(run, tool) then return "Could not equip map " .. i .. "." end
+			run.wait(0.35)
+			run.say(("Repairing map %d/%d"):format(i, #maps))
+			local ok, result, detail = pcall(function()
+				return repair:InvokeServer()
+			end)
+			run.check()
+			reply = tostring(result) .. (detail and (" " .. tostring(detail)) or "")
+			print("[RepairMap]", i, ok, result, detail)
+			if not ok then return "Remote error: " .. reply end
+			run.wait(1)
+		end
+		return ("Sent %d. Last reply: %s"):format(#maps, reply)
 	end, "equipment", true)
 	job("CollectTreasure", "Collect Treasure", "Visit loaded chests. Tap again to stop.", function(run)
 		local chests = path(workspace, "world", "chests")
