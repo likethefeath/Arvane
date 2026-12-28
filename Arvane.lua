@@ -20,6 +20,7 @@ local DEFAULTS = {
 	AutoCast = false,
 	AutoReel = false,
 	InstantReel = false,
+	ReelSpeedBoost = false,
 	AutoShake = false,
 	AutoPerfectCatch = false,
 	InstantCast = false,
@@ -30,7 +31,7 @@ local DEFAULTS = {
 	Automation = {},
 	perfectCastEnabled = 0,
 	PerfectCatchChance = 100,
-	barSize = 1,
+	barSize = false,
 	BreakStreakEnabled = false,
 	BreakStreakCount = 10,
 	ReelMode = "Instant",
@@ -41,7 +42,7 @@ for k, v in pairs(DEFAULTS) do
 	if _G.Config[k] == nil then _G.Config[k] = type(v) == "table" and table.clone(v) or v end
 end
 if not _G.__var then
-	_G.__var = { AutoSnapEnabled = false, barSize = _G.Config.barSize or 1 }
+	_G.__var = { AutoSnapEnabled = false }
 end
 
 local function sellInterval()
@@ -58,6 +59,24 @@ local function saveConfig()
 	end)
 end
 
+local function setReelMode(mode)
+	local legit = mode == "Legit V1" or mode == "Legit V2"
+	_G.Config.ReelMode = mode == "Legit V2" and "LegitV2" or (legit and "Legit" or "Instant")
+	_G.Config.InstantReel = mode == "Instant Reel V1"
+	_G.Config.AutoReel = legit or _G.Config.InstantReel
+	_G.Config.ReelSpeedBoost = mode == "Instant Reel V2"
+end
+
+local function selectedReelMode()
+	-- Older saves allowed both. Instant completion took precedence over speed.
+	if _G.Config.InstantReel then return "Instant Reel V1" end
+	if _G.Config.AutoReel then
+		if _G.Config.ReelMode == "LegitV2" then return "Legit V2" end
+		return _G.Config.ReelMode == "Legit" and "Legit V1" or "Instant Reel V1"
+	end
+	return _G.Config.ReelSpeedBoost and "Instant Reel V2" or "Off"
+end
+
 local function loadConfig()
 	local ok = pcall(function()
 		if isfile and readfile and isfile(CONFIG_FILE) then
@@ -69,14 +88,16 @@ local function loadConfig()
 			end
 		end
 	end)
+	setReelMode(selectedReelMode())
 	_G.Config.AutoSellInterval = sellInterval()
-	_G.__var.barSize = tonumber(_G.Config.barSize) or 1
+	-- Older saves used a 1x to 3x multiplier.
+	local size = _G.Config.barSize
+	_G.Config.barSize = size == true or (tonumber(size) or 1) > 1
 	return ok
 end
 
 local function resetConfig()
 	for k, v in pairs(DEFAULTS) do _G.Config[k] = type(v) == "table" and table.clone(v) or v end
-	_G.__var.barSize = 1
 	saveConfig()
 end
 
@@ -326,7 +347,10 @@ if not _G.__ArvaneFishingLoaded then
 				task.wait(0.5); elapsed += 0.5
 			end
 			if not ReplicatedStorage:FindFirstChild("client") then return end
-			local ok, controller = pcall(require, ReplicatedStorage.client.legacyControllers.ReelController)
+			local legacy = ReplicatedStorage.client:WaitForChild("legacyControllers", 10)
+			local module = legacy and legacy:WaitForChild("ReelController", 10)
+			if not module then return end
+			local ok, controller = pcall(require, module)
 			if not ok or not controller then return end
 			local origStart = controller.StartReel
 			hooked = true
@@ -334,17 +358,25 @@ if not _G.__ArvaneFishingLoaded then
 			if controller.Update then
 				local oldUpdate = controller.Update
 				controller.Update = function(self, dt)
-					local barMult = (_G.__var and _G.__var.barSize) or (_G.Config and _G.Config.barSize) or 1
-					if barMult > 1 and self.barScale then self.barScale = math.clamp(self.barScale * barMult, 0.05, 1) end
 					oldUpdate(self, dt)
-					if fishingEnabled("AutoReel") and _G.Config.ReelMode == "Legit" then
+					if not fishingEnabled("AutoReel") then return end
+					if _G.Config.ReelMode == "Legit" then
 						self.fishPosition = self.barPosition
+					elseif _G.Config.ReelMode == "LegitV2" and self.reel then
+						local size, fish = self.barSize, self.fishPosition
+						if type(size) == "number" and type(fish) == "number" then
+							local half = math.clamp(size, 0, 1) / 2
+							self.barPosition = math.clamp(fish, half, 1 - half)
+						end
 					end
 				end
 			end
 
-			controller.StartReel = function(data)
-				if not data or not _G.Config then return origStart(data) end
+			controller.StartReel = function(first, ...)
+				-- Preserve both controller:StartReel(data) and StartReel(data).
+				local data = first
+				if first == controller then data = ... end
+				if not data or not _G.Config then return origStart(first, ...) end
 				local myTick = tick()
 				_G.IsReeling = true
 				_G.ReelStartTick = myTick
@@ -360,17 +392,26 @@ if not _G.__ArvaneFishingLoaded then
 					end
 				end
 
-				local okInst, inst = pcall(origStart, data)
+				local okInst, inst = pcall(origStart, first, ...)
 				if not okInst or not inst then
 					if _G.ReelStartTick == myTick then _G.IsReeling = false end
 					return inst
 				end
 
-				local barMult = (_G.__var and _G.__var.barSize) or (_G.Config and _G.Config.barSize) or 1
-				if barMult > 1 then
-					pcall(function()
-						if inst.barScale then inst.barScale = math.clamp(inst.barScale * barMult, 0.05, 1) end
+				if _G.Config.ReelSpeedBoost == true then
+					local boost = 1 + 999 / 100
+					for _, key in ipairs({"progressefficiency", "trueprogressefficiency"}) do
+						local applied, err = pcall(function()
+							inst:AddModifier(key, "force_final", boost)
+						end)
+						if not applied then warn("[Arvane] Instant Reel V2 failed:", key, err) end
+					end
+				end
+				if _G.Config.barSize == true then
+					local applied, err = pcall(function()
+						inst:AddModifier("barSize", "force_final", 1.0)
 					end)
+					if not applied then warn("[Arvane] Bar Size Full failed:", err) end
 				end
 				_G.LastCatchTick = tick()
 
@@ -586,7 +627,7 @@ local bold, medium, regular = Enum.Font.GothamBold, Enum.Font.GothamMedium, Enum
 local C = {
 	base = rgb(12, 15, 23), bar = rgb(17, 21, 31), card = rgb(24, 29, 42),
 	hover = rgb(34, 41, 58), line = rgb(44, 51, 68), muted = rgb(166, 176, 198),
-	picked = rgb(137, 195, 255), pickedHover = rgb(164, 211, 255),
+	picked = rgb(137, 195, 255),
 	text = rgb(241, 245, 255), dark = rgb(9, 15, 28), red = rgb(255, 128, 139),
 	green = rgb(86, 224, 175),
 }
@@ -728,6 +769,102 @@ local function brandTitle(parent, pos, height, fontSize)
 end
 
 local area = rect(gui, "SafeArea", px(0, 0), full)
+
+-- A sibling of the window stays visible while the panel is minimized.
+local function setupErrorBadges()
+	local textService = game:GetService("TextService")
+	local width, maxHeight = 352, 128
+	local layer = rect(area, "ErrorBadges", px(0, 0), px(0, 0))
+	layer.ZIndex = 20
+	local scale = configure(Instance.new("UIScale"), layer, {Scale = 1})
+	local badges = {}
+	local available = math.huge
+	local function arrange()
+		local offset = 0
+		for i, badge in ipairs(badges) do
+			local height = badge.card.Size.Y.Offset
+			if i > 2 or (i > 1 and offset + height > available) then
+				while #badges >= i do
+					local oldest = table.remove(badges)
+					oldest.card:Destroy()
+				end
+				break
+			end
+			animate(badge.card, {Position = px(0, -offset)}, 0.18)
+			offset += height + 8
+		end
+	end
+	local function resize()
+		local size = area.AbsoluteSize
+		if size.X < 1 or size.Y < 1 then return end
+		-- Keep the level and currency HUD below the notifications.
+		local bottom = math.min(144, math.floor(size.Y * 0.24))
+		local space = size.Y - bottom - 12
+		layer.Position = dim(1, -12, 1, -bottom)
+		scale.Scale = math.max(0.1, math.min(1, (size.X - 24) / width, space / maxHeight))
+		available = space / scale.Scale
+		arrange()
+	end
+	local function dismiss(index)
+		local badge = table.remove(badges, index)
+		if badge then badge.card:Destroy() end
+	end
+	local function clear()
+		while #badges > 0 do dismiss(#badges) end
+	end
+	listen(area:GetPropertyChangedSignal("AbsoluteSize"), resize)
+	resize()
+	listen(RunService.Heartbeat, function(dt)
+		if #badges == 0 then return end
+		local count = #badges
+		for i = count, 1, -1 do
+			local badge = badges[i]
+			badge.remaining -= dt
+			if badge.remaining <= 0 then dismiss(i) end
+		end
+		if count ~= #badges then arrange() end
+	end)
+	local function show(title: string, message: string, detail: string?)
+		if disposed or not settings.Notifikasi then return end
+		local text = message:gsub("<.->", ""):gsub("%s+", " ")
+		for i, badge in ipairs(badges) do
+			if badge.title == title and badge.text == text then
+				badge.count += 1
+				badge.remaining = 5
+				badge.heading.Text = title .. "  ×" .. badge.count
+				badge.note.Text = detail or ""
+				table.remove(badges, i)
+				table.insert(badges, 1, badge)
+				arrange()
+				return
+			end
+		end
+		local bounds = textService:GetTextSize(text, 13, regular, Vector2.new(width - 72, 200))
+		local textHeight = math.clamp(bounds.Y + 3, 19, 64)
+		local height = textHeight + (detail and 64 or 46)
+		local card = rect(layer, "ErrorBadge", px(width + 16, 0), px(width, height), C.card, 12)
+		card.AnchorPoint = Vector2.new(1, 1)
+		outline(card, C.red, 0.48, 1.5)
+		local mark = rect(card, "Warning", px(13, 13), px(30, 30), rgb(73, 36, 50), 15)
+		label(mark, "!", px(0, 0), full, 20, C.red, bold).TextXAlignment = Enum.TextXAlignment.Center
+		local heading = label(card, title, px(54, 9), dim(1, -94, 0, 21), 14, C.text, bold)
+		local body = label(card, text, px(54, 33), dim(1, -66, 0, textHeight), 13, C.text, regular)
+		body.TextWrapped, body.TextYAlignment = true, Enum.TextYAlignment.Top
+		local note = label(card, detail or "", px(54, height - 26), dim(1, -66, 0, 17), 11, C.muted)
+		local close = button(card, "Dismiss", dim(1, -36, 0, 0), px(36, 36))
+		icon(close, "Close", px(18, 18), C.muted)
+		local badge = {card = card, title = title, text = text, heading = heading, note = note, count = 1, remaining = 5}
+		close.Activated:Connect(function()
+			local index = table.find(badges, badge)
+			if index then dismiss(index); arrange() end
+		end)
+		table.insert(badges, 1, badge)
+		arrange()
+	end
+	return show, clear
+end
+local notifyError, clearErrors = setupErrorBadges()
+
 local anchor = rect(area, "Anchor", UDim2.fromScale(0.5, 0.5), px(720, 405))
 anchor.AnchorPoint = center
 local fit = configure(Instance.new("UIScale"), anchor, {Scale = 1})
@@ -1149,6 +1286,7 @@ local coordStatus = label(coordPanel, "", px(1, 94), dim(1, -2, 0, 36), 12, C.mu
 coordStatus.TextWrapped = true
 
 local function setStatus(output, message, good)
+	if good == false then notifyError("Teleport", message) end
 	output.Text = good and not settings.Notifikasi and "" or message
 	output.TextColor3 = good and accent or C.muted
 	local parent = output.Parent
@@ -1188,16 +1326,12 @@ local function choiceRow(parent, name, text, y, onSelect, mode)
 		return b, title, category, nil
 	end
 
-	local check = label(b, "✓", dim(1, -33, 0, 0), dim(0, 30, 1, 0), 17, C.dark, bold)
+	local border = outline(b, C.picked, 0, 2)
+	local check = label(b, "✓", dim(1, -33, 0, 0), dim(0, 30, 1, 0), 17, C.picked, bold)
 	check.Name, check.TextXAlignment = "Checkmark", Enum.TextXAlignment.Center
 	local hovered, focused = false, false
 	local function paint()
-		local over = hovered or focused
-		if check.Visible then
-			b.BackgroundColor3 = over and C.pickedHover or C.picked
-		else
-			b.BackgroundColor3 = over and C.hover or C.card
-		end
+		b.BackgroundColor3 = (hovered or focused) and C.hover or C.card
 	end
 	b.MouseEnter:Connect(function() hovered = true; paint() end)
 	b.MouseLeave:Connect(function() hovered = false; paint() end)
@@ -1205,9 +1339,8 @@ local function choiceRow(parent, name, text, y, onSelect, mode)
 	b.SelectionLost:Connect(function() focused = false; paint() end)
 	local function setPicked(picked: boolean)
 		check.Visible, arrow.Visible = picked, not picked
-		title.TextColor3 = picked and C.dark or C.text
+		border.Enabled = picked
 		title.Font = picked and bold or medium
-		paint()
 	end
 	return b, title, category, setPicked
 end
@@ -1361,7 +1494,7 @@ local function refreshPlayers(leaving)
 end
 action(people, "Refresh list", dim(1, -126, 0, 2), px(120, 38), function()
 	refreshPlayers()
-	setStatus(playerStatus, "Player list updated.", false)
+	setStatus(playerStatus, "Player list updated.", nil)
 end)
 listen(Players.PlayerAdded, function() refreshPlayers() end)
 listen(Players.PlayerRemoving, refreshPlayers)
@@ -2044,7 +2177,7 @@ end
 
 -- Preserve the action keys used by existing listeners.
 for i, option in ipairs({
-	{"Notifications", "Notifikasi"},
+	{"Notifications", "Notifikasi", function(on) if not on then clearErrors() end end},
 	{"Sound", "Suara"},
 	{"Animations", "Animasi", syncOrbit},
 }) do
@@ -2528,10 +2661,12 @@ listen(RunService.Heartbeat, function(delta)
 		message, color = "Sale request failed", C.red
 	end
 	lastSale, saleColor = message .. ". ", color
+	if color == C.red then notifyError("Auto Sell", message) end
 	displaySellStatus()
 end)
 
 local fishingOptions = {
+	{"Reel Mode"},
 	{"Auto Equip Rod", "isEquipRpd", saveConfig},
 	{"Auto Cast", "AutoCast", function(on)
 		if not on and _G.ResetAutoCastState then pcall(_G.ResetAutoCastState) end
@@ -2539,10 +2674,6 @@ local fishingOptions = {
 	end},
 	{"Auto Shake", "AutoShake", function() saveConfig() end},
 	{"Instant Bobber", "InstantCast", function() saveConfig() end},
-	{"Auto Reel", "AutoReel", function(on)
-		config.InstantReel = on
-		saveConfig()
-	end},
 	{"Auto Perfect Catch", "AutoPerfectCatch", function() saveConfig() end},
 	{"Auto Nuke Minigame", "AutoMinigame", function(on)
 		if _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, on) end
@@ -2555,8 +2686,46 @@ local fishingOptions = {
 	{"Auto Buy Rod", "AutoBuyRod", function() saveConfig() end},
 	{"Break Streak", "BreakStreakEnabled", function() saveConfig() end},
 }
-for i, option in ipairs(fishingOptions) do
-	toggle(fishing, option[1], config, option[2], 44 + (i - 1) * 48, 41, option[3])
+do
+	local parent, y = fishing, 44
+	for i, option in ipairs(fishingOptions) do
+		if option[1] == "Reel Mode" then
+			local header = button(fishing, "Reel Mode", px(2, y), dim(1, -8, 0, 41), C.card, 10)
+			outline(header); hover(header, C.card, C.hover)
+			label(header, "Reel Mode", px(14, 0), dim(0.46, -14, 1, 0), 14)
+			local value = label(header, "", dim(0.46, 0, 0, 0), dim(0.54, -38, 1, 0), 13, accent)
+			value.TextXAlignment = Enum.TextXAlignment.Right
+			local arrow = icon(header, "Chevron", dim(1, -18, 0.5, 0), C.muted)
+			local modes = {"Off", "Instant Reel V1", "Instant Reel V2", "Legit V1", "Legit V2"}
+			local menuTop = y + 48
+			local menu = rect(fishing, "Reel Choices", px(2, menuTop), dim(1, -8, 0, #modes * 48))
+			local rest = rect(fishing, "More Fishing", px(0, menuTop), dim(1, 0, 0, (#fishingOptions - i) * 48))
+			local painters = {}
+			local function render(open)
+				local selected = selectedReelMode()
+				value.Text = selected
+				menu.Visible = open == true
+				arrow.Rotation = menu.Visible and -90 or 90
+				rest.Position = px(0, menuTop + (menu.Visible and #modes * 48 or 0))
+				for mode, paint in pairs(painters) do paint(mode == selected) end
+			end
+			for index, mode in ipairs(modes) do
+				local _, _, _, paint = choiceRow(menu, mode, mode, (index - 1) * 48, function()
+					setReelMode(mode)
+					render(false)
+					saveConfig()
+				end, "Picker")
+				painters[mode] = paint
+			end
+			header.Activated:Connect(function() render(not menu.Visible) end)
+			table.insert(syncRefreshers, function() render(false) end)
+			render(false)
+			parent, y = rest, 0
+		else
+			toggle(parent, option[1], config, option[2], y, 41, option[3])
+			y += 48
+		end
+	end
 end
 if config.AutoMinigame and _G.SetNukeEnabled then pcall(_G.SetNukeEnabled, true) end
 
@@ -2576,7 +2745,8 @@ local function setupAutomation()
 	round(filter, 8)
 	local list = scrollPage(picker, "Options")
 	list.Position, list.Size, list.Visible = px(0, 86), dim(1, 0, 1, -86), true
-	local showOptions = scrollingChoices(list, 0, "Picker")
+	-- Leave room for the first row's outline inside the scrolling frame.
+	local showOptions = scrollingChoices(list, 3, "Picker")
 	local emptyOptions = label(list, "No matches", px(6, 0), dim(1, -14, 0, 34), 13, C.muted)
 	local active, savedScroll = nil, Vector2.zero
 	local jobs, switches, selectors = {}, {}, {}
@@ -2706,8 +2876,9 @@ local function setupAutomation()
 		end
 		section.running.Visible = false
 	end
-	local function hint(text)
-		local line = label(currentGroup.body, text, px(6, reserve(37)), dim(1, -16, 0, 32), 12, C.muted)
+	local function hint(text, height: number?)
+		local h = height or 32
+		local line = label(currentGroup.body, text, px(6, reserve(h + 5)), dim(1, -16, 0, h), 12, C.muted)
 		line.TextWrapped = true
 		return line
 	end
@@ -2773,6 +2944,7 @@ local function setupAutomation()
 		if job.render then job.render() end
 		job.status.Text = message or job.help
 		job.status.TextColor3 = bad and C.red or C.muted
+		if bad and message then notifyError(job.title, message) end
 	end
 	local function start(job)
 		if disposed or job.run then return end
@@ -2807,7 +2979,8 @@ local function setupAutomation()
 		end
 		run.say("Starting...")
 		task.spawn(function()
-			local ok, result = pcall(function()
+			-- Successful jobs return their summary and true. A stop reason alone is an error.
+			local ok, result, completed = pcall(function()
 				run.check()
 				return job.work(run)
 			end)
@@ -2816,12 +2989,12 @@ local function setupAutomation()
 					warn("[Arvane] " .. job.title, result)
 					stop(job, "Stopped. Check Output for details.", true)
 				else
-					stop(job, result or "Finished.")
+					stop(job, result or "Finished.", result ~= nil and completed ~= true)
 				end
 			end
 		end)
 	end
-	local function job(key, title, help, work, lock, once)
+	local function job(key, title, help, work, lock, once, statusHeight: number?)
 		local item = {key = key, title = title, help = help, work = work, lock = lock, run = nil, section = currentGroup}
 		jobs[key] = item
 		if once then
@@ -2834,7 +3007,7 @@ local function setupAutomation()
 				if on then start(item) else stop(item) end
 			end, caption)
 		end
-		item.status = hint(help)
+		item.status = hint(help, statusHeight)
 	end
 	local function stopAll()
 		for _, item in pairs(jobs) do if item.run then stop(item) end end
@@ -3167,10 +3340,12 @@ local function setupAutomation()
 			return true
 		end
 		if remote:IsA("RemoteFunction") then
-			local result = remote:InvokeServer(...)
+			-- Preserve secondary return values such as false, reason, code.
+			local reply = table.pack(remote:InvokeServer(...))
 			run.check()
-			if type(result) == "table" and result.success == false then return false end
-			return result ~= false, result
+			local result = reply[1]
+			local rejected = result == false or (type(result) == "table" and result.success == false)
+			return not rejected, table.unpack(reply, 1, reply.n)
 		end
 		return false
 	end
@@ -3326,7 +3501,7 @@ local function setupAutomation()
 				local n = item.Name:lower()
 				if n:find("bait") and (n:find("crate") or n:find("box") or n:find("pack")) then crate = item; break end
 			end
-			if not crate then return "No bait crates available." end
+			if not crate then return "No bait crates available.", true end
 			local inventory = data("Inventory")
 			local entry = inventory and inventory[toolId(crate)]
 			local stack = entry and entry.sub and entry.sub.Stack
@@ -3534,7 +3709,7 @@ local function setupAutomation()
 			end
 			if #mutations() == 0 then return "Select a target mutation." end
 		end
-		return "Target matched for " .. #ids .. " fish."
+		return "Target matched for " .. #ids .. " fish.", true
 	end
 	job("AppraiseHeld", "Auto Appraise on Held", "Rerolls the held fish until a target matches. Costs C$.", function(run)
 		return appraise(run, false)
@@ -3574,7 +3749,7 @@ local function setupAutomation()
 			if not read or not record then return "Cannot read rod data." end
 			for _, target in ipairs(enchants()) do
 				for _, current in ipairs({record.enchant or "none", record.secondaryEnchant or "none"}) do
-					if searchKey(tostring(current)) == searchKey(target) then return "Matched " .. target .. "." end
+					if searchKey(tostring(current)) == searchKey(target) then return "Matched " .. target .. ".", true end
 				end
 			end
 			if record.keeperboundActive then return "Rod is Keeperbound. Talk to the Keeper Warden first." end
@@ -3664,7 +3839,7 @@ local function setupAutomation()
 			if not ok then return "Remote error: " .. reply end
 			run.wait(1)
 		end
-		return ("Sent %d. Last reply: %s"):format(#maps, reply)
+		return ("Sent %d. Last reply: %s"):format(#maps, reply), true
 	end, "equipment", true)
 	job("CollectTreasure", "Collect Treasure", "Visit loaded chests. Tap again to stop.", function(run)
 		local chests = path(workspace, "world", "chests")
@@ -3678,7 +3853,7 @@ local function setupAutomation()
 				run.wait(1)
 			end
 		end
-		return "Chest interactions · " .. count
+		return "Chest interactions · " .. count, true
 	end, "equipment", true)
 
 	group("Auto Treasure Appraise")
@@ -3700,7 +3875,7 @@ local function setupAutomation()
 		if not request or not begin or not selectSlot or not take then return "Treasure appraisal unavailable." end
 		while true do
 			if hasTarget(path(playerGui, "backpack", "hotbar")) or hasTarget(path(playerGui, "backpack", "inventory", "itemContainer")) then
-				return "Target found in inventory."
+				return "Target found in inventory.", true
 			end
 			if not send(run, request) then return "Could not open appraisal." end
 			run.wait(0.5)
@@ -3722,7 +3897,7 @@ local function setupAutomation()
 			if not items:FindFirstChildWhichIsA("TextLabel", true) then return "No appraisal results available." end
 			local matched = hasTarget(items)
 			if not send(run, take) then return "Could not take the results." end
-			if matched then return "Target found. Check your inventory." end
+			if matched then return "Target found. Check your inventory.", true end
 			run.wait(1.5)
 		end
 	end, "equipment")
@@ -3887,19 +4062,13 @@ local function setupAutomation()
 	end
 
 	-- A totem can stream in after leaving a waypoint. Watch only world.interactables.
-	local function watchAurora(run, boughtSpots)
+	local function watchAurora(run, visited)
 		local folder, added
 		local candidates = {}
 		local function track(obj)
 			if (obj:IsA("Model") or obj:IsA("BasePart")) and searchKey(obj.Name) == "auroratotem" then
 				candidates[obj] = true
 			end
-		end
-		local function alreadyBought(point)
-			for _, previous in ipairs(boughtSpots) do
-				if (point - previous).Magnitude <= 3 then return true end
-			end
-			return false
 		end
 		local restorePosition = run.finish
 		run.finish = function()
@@ -3925,13 +4094,49 @@ local function setupAutomation()
 				elseif not candidates[obj.Parent] and (obj:IsA("BasePart") or obj:FindFirstChildWhichIsA("BasePart", true)) then
 					local point = obj:GetPivot().Position
 					local d = (part.Position - point).Magnitude
-					if d < distance and not alreadyBought(point) then
+					if d < distance and not visited(point) then
 						closest, distance = obj, d
 					end
 				end
 			end
 			return closest
 		end
+	end
+
+	-- Show only transaction status and user-facing fields, never dump a whole response.
+	local function auroraReply(reply)
+		local parts = {}
+		local alreadyPurchased = false
+		local function add(value, depth)
+			if #parts >= 6 then return end
+			if type(value) == "table" and depth < 2 then
+				for _, key in ipairs({"code", "Code", "errorCode", "reason", "Reason", "message", "Message", "error", "Error", "status"}) do
+					if value[key] ~= nil then add(value[key], depth + 1) end
+				end
+				for i = 1, 2 do add(value[i], depth + 1) end
+			elseif type(value) == "number" or type(value) == "string" then
+				local text = tostring(value):gsub("%s+", " "):match("^%s*(.-)%s*$")
+				if text and text ~= "" and not table.find(parts, text) then
+					local reason = text:lower():gsub("’", "'"):gsub("%.$", "")
+					if reason == "you've already purchased this totem" or reason == "you have already purchased this totem" then
+						alreadyPurchased = true
+					end
+					table.insert(parts, text)
+				end
+			end
+		end
+		-- pcall and send contribute the first two values.
+		for i = 3, reply.n do add(reply[i], 0) end
+		local result = reply[3]
+		local flag = if type(result) == "table" then result.success else result
+		if type(flag) == "boolean" then
+			if not flag and #parts == 0 then return "false (no reason provided)", false end
+			table.insert(parts, 1, tostring(flag))
+		end
+		if #parts == 0 then return result == nil and "No reply" or "No message or code", false end
+		local text = table.concat(parts, " · ")
+		local cut = utf8.offset(text, 161)
+		return cut and (text:sub(1, cut - 1) .. "…") or text, alreadyPurchased
 	end
 
 	group("Auto Buy Aurora")
@@ -3941,17 +4146,32 @@ local function setupAutomation()
 		if not purchase then return "Aurora purchase unavailable." end
 		local part = root()
 		if not part or not returnAfter(run) then return "Character not ready." end
-		local boughtSpots = {}
-		local nearest = watchAurora(run, boughtSpots)
-		while true do
+		local visitedSpots = {}
+		local bought, skipped, rejected, nextSpot = 0, 0, 0, 1
+		local lastRejection = ""
+		local function visited(point)
+			for _, previous in ipairs(visitedSpots) do
+				if (point - previous).Magnitude <= 3 then return true end
+			end
+			return false
+		end
+		local function summary()
+			return ("Bought %d · Skipped %d · Rejected %d"):format(bought, skipped, rejected)
+		end
+		local nearest = watchAurora(run, visited)
+		while #visitedSpots < #auroraCoordinates do
 			local balance = coins()
 			if not balance then return "C$ balance unavailable." end
 			if balance < cost then break end
 			local found = nearest(part)
-			for i, v in ipairs(auroraCoordinates) do
-				if found then break end
-				run.say(("Searching for Aurora · %d/%d"):format(i, #auroraCoordinates))
-				if not move(run, CFrame.new(v[1], v[2], v[3])) then return "Character changed." end
+			-- Resume the route after each purchase or skip, even when a model streams out.
+			while not found and nextSpot <= #auroraCoordinates do
+				local i, v = nextSpot, auroraCoordinates[nextSpot]
+				nextSpot += 1
+				local waypoint = CFrame.new(v[1], v[2], v[3])
+				if visited(waypoint.Position) then continue end
+				run.say(("Searching for Aurora · %d/%d\n%s"):format(i, #auroraCoordinates, summary()))
+				if not move(run, waypoint) then return "Character changed." end
 				if not path(workspace, "world", "interactables") then
 					run.say("Waiting for world interactables...")
 					for _ = 1, 20 do
@@ -3968,7 +4188,7 @@ local function setupAutomation()
 				end
 			end
 			if not found then
-				return ("No new Aurora at %d spots. Bought %d."):format(#auroraCoordinates, #boughtSpots)
+				return ("Route complete · %d spots\n%s"):format(#auroraCoordinates, summary()) .. lastRejection, true
 			end
 
 			run.say("Aurora found. Moving into range...")
@@ -3988,13 +4208,47 @@ local function setupAutomation()
 				return "Aurora Totem disappeared before purchase."
 			end
 			point = found:GetPivot().Position
-			if (part.Position - point).Magnitude > 6 then return "Aurora Totem is out of reach." end
+			local distance = (part.Position - point).Magnitude
+			if distance > 6 then return "Aurora Totem is out of reach." end
 
-			run.say("Buying Aurora Totem...")
-			local accepted, result = send(run, purchase, found)
-			if not accepted then return "Aurora purchase rejected." end
+			local target = ("GPS %.0f, %.0f, %.0f · %.1f studs"):format(point.X, point.Y, point.Z, distance)
+			local attempt = ("Attempt %d · "):format(#visitedSpots + 1)
+			local request = "Buying Aurora Totem... " .. attempt .. summary() .. "\n" .. target
+			run.say(request)
+			print("[Arvane] Auto Buy Aurora · " .. request)
+			local reply = table.pack(pcall(send, run, purchase, found))
+			run.check()
+			local function report(status, detail)
+				local message = status .. " " .. attempt .. summary() .. "\n" .. detail .. "\n" .. target
+				print("[Arvane] Auto Buy Aurora · " .. message)
+				return message
+			end
+			if not reply[1] then
+				return report("Request failed.", "Call error: " .. tostring(reply[2]))
+			end
+			local accepted, result = reply[2], reply[3]
+			local response, alreadyPurchased = auroraReply(reply)
+			local detail = "Server: " .. response
+			if not accepted then
+				if reply.n < 3 then return report("Request unavailable.", "No purchase response.") end
+				-- A refusal applies to this spot. Never submit it again during this run.
+				table.insert(visitedSpots, point)
+				if alreadyPurchased then
+					skipped += 1
+					run.say(report("Already purchased. Skipping.", detail))
+				else
+					rejected += 1
+					lastRejection = "\nLast rejection: " .. response .. "\n" .. target
+					run.say(report("Purchase rejected. Skipping.", detail))
+					local reason = response:gsub("^false · ", "")
+					if reason == "false (no reason provided)" then reason = "Purchase rejected. No reason provided." end
+					notifyError("Auto Buy Aurora", reason, target)
+				end
+				run.wait(alreadyPurchased and 1 or 0.25)
+				continue
+			end
 			-- Never retry a purchase while its inventory or balance update may still be in flight.
-			run.say("Confirming Aurora purchase...")
+			run.say(report("Confirming purchase.", detail))
 			local confirmed = false
 			local success = result == true or (type(result) == "table" and result.success == true)
 			for _ = 1, 20 do
@@ -4008,14 +4262,14 @@ local function setupAutomation()
 					end
 				end
 			end
-			if not confirmed then return "Purchase unconfirmed. Check C$ and inventory." end
-			table.insert(boughtSpots, point)
-			run.say("Aurora purchases · " .. #boughtSpots)
-			if (coins() or 0) < cost then break end
-			run.wait(10)
+			if not confirmed then return report("Purchase unconfirmed. Check C$ and inventory.", detail) end
+			table.insert(visitedSpots, point)
+			bought += 1
+			run.say(summary() .. "\n" .. detail .. "\n" .. target)
 		end
-		return #boughtSpots > 0 and ("Aurora Totems bought · " .. #boughtSpots) or "Requires 500,000 C$."
-	end, "equipment")
+		if #visitedSpots == 0 then return "Requires 500,000 C$." end
+		return ("Aurora Totems bought · %d · Skipped %d · Rejected %d"):format(bought, skipped, rejected) .. lastRejection, true
+	end, "equipment", false, 106)
 
 
 	-- Misc only. Opt in each session. No reporting endpoint or application shutdown.
@@ -4175,10 +4429,7 @@ local function makeMiniSlider(parent, title, y, minV, maxV, step, suffix, getter
 	table.insert(syncRefreshers, render); render()
 end
 
-makeMiniSlider(fishSettings, "Bar Size", 162, 1, 3, 0.1, "x",
-	function() return config.barSize end,
-	function(v) config.barSize = v; _G.__var.barSize = v end
-)
+toggle(fishSettings, "Bar Size Full", config, "barSize", 162, 60, saveConfig)
 makeMiniSlider(fishSettings, "Break Streak Count", 232, 1, 50, 1, "",
 	function() return config.BreakStreakCount end,
 	function(v) config.BreakStreakCount = v end
@@ -4205,32 +4456,6 @@ end)
 
 local help = label(fishSettings, "Drag the slider or use + and − to adjust the percentage.", px(4, 452), dim(1, -12, 0, 36), 13, C.muted, regular)
 help.TextWrapped, help.TextYAlignment = true, Enum.TextYAlignment.Top
-
--- Bar GUI Scale loop
-listen(RunService.RenderStepped, function()
-	if not (config.AutoReel) then return end
-	local barMult = tonumber((_G.__var and _G.__var.barSize) or config.barSize) or 1
-	if barMult <= 1 then return end
-	local rGui = playerGui:FindFirstChild("reel") or playerGui:FindFirstChild("Reel")
-	if not (rGui and rGui:IsA("ScreenGui") and rGui.Enabled) then return end
-	pcall(function()
-		for _, obj in ipairs(rGui:GetDescendants()) do
-			if obj:IsA("GuiObject") then
-				local n = obj.Name:lower()
-				if (n == "playerbar" or n == "player_bar" or n == "whitebar" or n == "catchbar") and not obj:FindFirstChild("fish") then
-					local base = obj:GetAttribute("BaseSizeXScale")
-					if not base and obj.Size.X.Scale > 0 then
-						base = obj.Size.X.Scale
-						obj:SetAttribute("BaseSizeXScale", base)
-					end
-					if base then
-						obj.Size = UDim2.new(math.clamp(base * barMult, 0.02, 1), obj.Size.X.Offset, obj.Size.Y.Scale, obj.Size.Y.Offset)
-					end
-				end
-			end
-		end
-	end)
-end)
 
 -- About
 local creditCard = makeBanner(pages.About, "CreditBanner", dim(0, 2, 0.5, 0))
